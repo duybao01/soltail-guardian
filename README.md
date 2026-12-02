@@ -26,6 +26,19 @@ Thousands of long-tail SPL tokens launch across Solana DEXs (Raydium, Meteora, O
 
 ---
 
+## Live Screenshots
+
+### 1. Autonomous Agent Triage Loop (CoinGecko On-Chain Trending Solana Pools + Parallel Solana RPC Authority Verification)
+![SolTail Guardian Autonomous Triage](screenshots/01-soltail-triage.png)
+
+### 2. Deep SPL Mint Audit (`JUP`) + AMM Slippage Execution Guardrail + Executable Solana Blink
+![SolTail Guardian Deep Mint Audit](screenshots/02-soltail-audit.png)
+
+### 3. Live Remote MCP Server Playground (`POST /mcp` · 5 Grounded JSON-RPC 2.0 Tools)
+![SolTail Guardian MCP Server](screenshots/03-soltail-mcp.png)
+
+---
+
 ## How CoinGecko API Is Used
 
 *Market and on-chain DEX data provided by [CoinGecko](https://www.coingecko.com).*

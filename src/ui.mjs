@@ -337,7 +337,7 @@ async function runTriage() {
         "<td>" + authTxt + "</td>" +
         "<td><b>" + item.score + "/100</b> (" + esc(item.grade) + ")</td>" +
         "<td><span class='badge " + esc(item.decision) + "'>" + esc(item.decision) + "</span><br/><span class='sub'>" + esc(item.reasons[0]) + "</span></td>" +
-        "<td><button class='chip' onclick=\"jumpAudit('" + esc(item.mint) + "')\">Inspect &amp; Blink</button></td>" +
+        "<td><button class='chip' data-jump-mint='" + esc(item.mint) + "'>Inspect &amp; Blink</button></td>" +
         "</tr>";
     }).join("");
   } catch (e) {
@@ -352,6 +352,10 @@ window.jumpAudit = function(mint) {
   document.querySelector('.tab[data-tab="audit"]').click();
   runAudit();
 };
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-jump-mint]");
+  if (btn) window.jumpAudit(btn.getAttribute("data-jump-mint"));
+});
 
 async function runAudit() {
   const mint = $("audit-mint").value.trim();
@@ -427,7 +431,7 @@ async function runWallet() {
     $("wallet-output").innerHTML = '<table><thead><tr><th>SPL Mint</th><th>Balance</th><th>CoinGecko Price</th><th>Value (USD)</th><th>Inspect</th></tr></thead><tbody>' +
       (d.holdings || []).slice(0, 15).map((h) =>
         '<tr><td class="mono">' + esc(h.mint) + '</td><td>' + h.uiAmount.toLocaleString() + '</td><td>' + (h.pricedByCoinGecko ? fmtUsd(h.priceUsd) : '<span class="badge WATCH">Unpriced Long-Tail</span>') +
-        '</td><td>' + fmtUsd(h.valueUsd) + '</td><td><button class="chip" onclick="jumpAudit(\'' + esc(h.mint) + '\')">Audit Mint</button></td></tr>'
+        '</td><td>' + fmtUsd(h.valueUsd) + '</td><td><button class="chip" data-jump-mint="' + esc(h.mint) + '">Audit Mint</button></td></tr>'
       ).join("") + '</tbody></table>';
   } catch (e) {
     $("wallet-output").innerHTML = '<div class="down">Error: ' + esc(e.message) + '</div>';
@@ -461,7 +465,20 @@ $("btn-wallet").addEventListener("click", runWallet);
 $("btn-mcp").addEventListener("click", runMcp);
 
 loadTicker();
-runTriage();
+const initTab = new URLSearchParams(location.search).get("tab");
+if (initTab === "audit") {
+  document.querySelector('.tab[data-tab="audit"]').click();
+  runAudit();
+} else if (initTab === "wallet") {
+  document.querySelector('.tab[data-tab="wallet"]').click();
+  runWallet();
+} else if (initTab === "mcp") {
+  document.querySelector('.tab[data-tab="mcp"]').click();
+  $("mcp-preset").value = "audit";
+  runMcp();
+} else {
+  runTriage();
+}
 </script>
 </body>
 </html>`;
