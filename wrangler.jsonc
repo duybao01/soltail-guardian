@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "soltail-guardian",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "SOLANA_MAINNET_RPC": "https://solana-rpc.publicnode.com",
+    "SOLANA_DEVNET_RPC": "https://api.devnet.solana.com",
+    "COINGECKO_API_TIER": "pro"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "soltail-guardian",
+  "version": "1.0.0",
+  "description": "Autonomous Solana Long-Tail Token Risk, Liquidity & Execution Intelligence MCP Agent powered by CoinGecko On-Chain API, Solana RPC, and Solana Actions/Blinks.",
+  "type": "module",
+  "bin": {
+    "soltail-agent": "./bin/soltail-agent.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "agent": "node bin/soltail-agent.mjs",
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  },
+  "keywords": [
+    "solana",
+    "coingecko",
+    "mcp",
+    "ai-agent",
+    "blinks",
+    "defi",
+    "risk-engine"
+  ],
+  "license": "MIT"
+}
