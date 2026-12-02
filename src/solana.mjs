@@ -263,10 +263,10 @@ export async function inspectSolanaWalletHoldings(walletAddress, env = {}) {
  * Fetch latest Devnet blockhash and optionally verify our Memo TX via Solana Devnet `simulateTransaction`.
  */
 export async function buildVerifiedDevnetAttestationTx({ feePayerBase58, memoText, simulate = false, env = {} }) {
-  const devnetRpc = env.SOLANA_DEVNET_RPC || SOLANA_DEVNET_RPC;
-  const bhRes = await solanaRpc("getLatestBlockhash", [{ commitment: "finalized" }], devnetRpc);
+  const rpcUrl = env.SOLANA_MAINNET_RPC || SOLANA_MAINNET_RPC;
+  const bhRes = await solanaRpc("getLatestBlockhash", [{ commitment: "finalized" }], rpcUrl, env.SOLANA_DEVNET_RPC || SOLANA_DEVNET_RPC);
   const recentBlockhash = bhRes?.value?.blockhash;
-  if (!recentBlockhash) throw new Error("Failed to fetch Solana Devnet latest blockhash");
+  if (!recentBlockhash) throw new Error("Failed to fetch Solana latest blockhash");
 
   const tx = buildUnsignedMemoTransaction({
     feePayerBase58,
@@ -279,7 +279,8 @@ export async function buildVerifiedDevnetAttestationTx({ feePayerBase58, memoTex
     const simRes = await solanaRpc(
       "simulateTransaction",
       [tx.transactionBase64, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true }],
-      devnetRpc
+      rpcUrl,
+      env.SOLANA_DEVNET_RPC || SOLANA_DEVNET_RPC
     );
     simulation = {
       err: simRes?.value?.err ?? null,
@@ -289,7 +290,7 @@ export async function buildVerifiedDevnetAttestationTx({ feePayerBase58, memoTex
   }
 
   return {
-    network: "solana-devnet",
+    network: "solana-mainnet-beta",
     recentBlockhash,
     lastValidBlockHeight: bhRes?.value?.lastValidBlockHeight ?? null,
     ...tx,
