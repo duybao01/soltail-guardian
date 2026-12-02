@@ -213,7 +213,9 @@ export function renderDashboardHtml(origin = "") {
         <input id="audit-trade-usd" type="number" value="2500" min="10" step="100" style="width:140px" title="Proposed Trade USD" />
         <button id="btn-audit" class="btn">Audit Token &amp; Simulate Guardrail</button>
         <button id="btn-blink-sim" class="btn sec">Simulate Solana Devnet Blink TX</button>
+        <button id="btn-export-audit" class="btn sec">Export Audit JSON</button>
       </div>
+      <div id="token-intel-banner" class="sub" style="margin-bottom:10px"></div>
       <div id="audit-output" class="grid2"></div>
       <div id="blink-output" style="margin-top:14px"></div>
     </section>
@@ -392,6 +394,21 @@ async function runAudit() {
           '<div style="margin-top:8px"><a href="' + esc(a.solanaBlink?.dialToPreview) + '" target="_blank" rel="noopener">Open in Dialect Blink Inspector →</a></div>' +
         '</div>' +
       '</div>';
+    window.__LAST_AUDIT__ = { audit: a, guardrail: g };
+    fetch("/api/token-intel?mint=" + encodeURIComponent(mint))
+      .then((x) => x.json())
+      .then((ti) => {
+        if (!ti || ti.error) { $("token-intel-banner").innerHTML = ""; return; }
+        const socials = [
+          ti.websites?.[0] ? '<a href="' + esc(ti.websites[0]) + '" target="_blank" rel="noopener">Website ↗</a>' : "",
+          ti.twitterHandle ? '<a href="https://x.com/' + esc(ti.twitterHandle) + '" target="_blank" rel="noopener">@' + esc(ti.twitterHandle) + '</a>' : "",
+        ].filter(Boolean).join(" · ");
+        $("token-intel-banner").innerHTML =
+          '<div class="stat" style="padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
+            '<div><span class="badge PASS">CoinGecko GT Score: ' + (ti.gtScore != null ? ti.gtScore.toFixed(1) + '/100' : 'Verified') + '</span> &nbsp;<b>' + esc(ti.name || a.token.name) + '</b> ' + (ti.coingeckoCoinId ? '(<code class="mono">' + esc(ti.coingeckoCoinId) + '</code>)' : '') + '</div>' +
+            '<div>' + (socials || "Powered by CoinGecko API") + '</div>' +
+          '</div>';
+      }).catch(() => {});
   } catch (e) {
     $("audit-output").innerHTML = '<div class="stat down">Audit Error: ' + esc(e.message) + '</div>';
   } finally {
@@ -460,6 +477,16 @@ async function runMcp() {
 
 $("btn-triage").addEventListener("click", runTriage);
 $("btn-audit").addEventListener("click", runAudit);
+$("btn-export-audit").addEventListener("click", () => {
+  if (!window.__LAST_AUDIT__) { alert("Run an audit first!"); return; }
+  const blob = new Blob([JSON.stringify(window.__LAST_AUDIT__, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "soltail-audit-" + ($("audit-mint").value.trim().slice(0, 8) || "token") + ".json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
 $("btn-blink-sim").addEventListener("click", runBlinkSim);
 $("btn-wallet").addEventListener("click", runWallet);
 $("btn-mcp").addEventListener("click", runMcp);

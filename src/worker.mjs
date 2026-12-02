@@ -68,14 +68,42 @@ export default {
         return jsonRes({
           ok: true,
           service: "soltail-guardian",
-          version: "2.0.0",
+          version: "3.0.0",
           mcpProtocol: MCP_PROTOCOL_VERSION,
           toolsCount: MCP_TOOLS.length,
           coingeckoTier: env.COINGECKO_API_KEY ? (env.COINGECKO_API_TIER || "pro") : "public-fallback",
           attribution: COINGECKO_ATTRIBUTION,
-          features: ["autonomous-triage", "coingecko-gt-token-intel", "spl-authority-audit", "phantom-wallet-connect", "mcp-5-tools", "solana-blinks-v2.1.3"],
+          features: ["autonomous-triage", "coingecko-gt-token-intel", "batch-multi-mint-audit", "spl-authority-audit", "phantom-wallet-connect", "mcp-5-tools", "solana-blinks-v2.1.3"],
           ts: new Date().toISOString(),
         });
+      }
+
+      if (path === "/api/batch-audit" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const mints = (Array.isArray(body?.mints) ? body.mints : [])
+          .map((m) => String(m || "").trim())
+          .filter((m) => isValidSolanaAddress(m))
+          .slice(0, 6);
+        if (!mints.length) return jsonRes({ error: "Provide 1-6 valid Solana SPL mint addresses in `mints` array." }, 400);
+        const results = await Promise.all(
+          mints.map((mint) =>
+            executeTokenAudit(mint, env, origin)
+              .then((a) => ({
+                mint,
+                symbol: a.token.symbol,
+                name: a.token.name,
+                priceUsd: a.token.priceUsd,
+                reserveUsd: a.token.totalReserveUsd,
+                score: a.risk.score,
+                grade: a.risk.grade,
+                verdict: a.risk.verdict,
+                mintRevoked: a.onchain?.mintAuthorityRevoked,
+                freezeRevoked: a.onchain?.freezeAuthorityRevoked,
+              }))
+              .catch((e) => ({ mint, error: String(e?.message || e) }))
+          )
+        );
+        return jsonRes({ count: results.length, attribution: COINGECKO_ATTRIBUTION, results });
       }
 
       if (path === "/api/token-intel" && request.method === "GET") {
