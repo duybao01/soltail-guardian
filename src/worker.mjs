@@ -4,7 +4,7 @@
  * and Spec-Compliant Solana Actions / Blinks (/actions.json + /api/actions/guard).
  */
 
-import { COINGECKO_ATTRIBUTION, getSolanaBenchmarks } from "./coingecko.mjs";
+import { COINGECKO_ATTRIBUTION, getSolanaBenchmarks, getTokenOnchainInfo } from "./coingecko.mjs";
 import { buildVerifiedDevnetAttestationTx, isValidSolanaAddress } from "./solana.mjs";
 import { simulateSwapGuardrail, runAutonomousPolicyTriage } from "./risk-engine.mjs";
 import {
@@ -68,12 +68,22 @@ export default {
         return jsonRes({
           ok: true,
           service: "soltail-guardian",
+          version: "2.0.0",
           mcpProtocol: MCP_PROTOCOL_VERSION,
           toolsCount: MCP_TOOLS.length,
           coingeckoTier: env.COINGECKO_API_KEY ? (env.COINGECKO_API_TIER || "pro") : "public-fallback",
           attribution: COINGECKO_ATTRIBUTION,
+          features: ["autonomous-triage", "coingecko-gt-token-intel", "spl-authority-audit", "phantom-wallet-connect", "mcp-5-tools", "solana-blinks-v2.1.3"],
           ts: new Date().toISOString(),
         });
+      }
+
+      if (path === "/api/token-intel" && request.method === "GET") {
+        const mint = (url.searchParams.get("mint") || DEFAULT_MINT).trim();
+        if (!isValidSolanaAddress(mint)) {
+          return jsonRes({ error: "Invalid Solana SPL mint address" }, 400);
+        }
+        return jsonRes(await getTokenOnchainInfo(mint, env));
       }
 
       // 2. Solana Actions Manifest (/actions.json) & Blink Icon SVG

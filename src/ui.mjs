@@ -143,8 +143,8 @@ export function renderDashboardHtml(origin = "") {
       </div>
       <div class="pills">
         <span class="pill sol">Solana Mainnet RPC + Devnet Blinks</span>
-        <span class="pill cg">Data provided by <a href="https://www.coingecko.com" target="_blank" rel="noopener" style="color:#c9f78d">CoinGecko</a></span>
-        <span class="pill mono">POST /mcp (5 tools)</span>
+        <span class="pill cg"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener" style="color:#c9f78d">Powered by CoinGecko API ↗</a></span>
+        <button id="btn-connect-wallet" class="btn" style="padding:6px 12px;font-size:12px">Connect Phantom / Solflare</button>
       </div>
     </div>
 
@@ -463,6 +463,23 @@ $("btn-audit").addEventListener("click", runAudit);
 $("btn-blink-sim").addEventListener("click", runBlinkSim);
 $("btn-wallet").addEventListener("click", runWallet);
 $("btn-mcp").addEventListener("click", runMcp);
+$("btn-connect-wallet").addEventListener("click", async () => {
+  const provider = window.phantom?.solana?.isPhantom ? window.phantom.solana : window.solflare?.isSolflare ? window.solflare : window.solana;
+  if (!provider) {
+    alert("No Solana wallet (Phantom / Solflare) detected. You can paste any public Solana wallet address in Tab 3 for instant zero-custody exposure scanning.");
+    return;
+  }
+  try {
+    const resp = await provider.connect();
+    const pk = resp.publicKey.toString();
+    $("btn-connect-wallet").textContent = "Wallet: " + pk.slice(0, 4) + "..." + pk.slice(-4);
+    $("wallet-addr").value = pk;
+    document.querySelector('.tab[data-tab="wallet"]').click();
+    await runWallet();
+  } catch (err) {
+    alert("Wallet connection cancelled: " + (err?.message || err));
+  }
+});
 
 loadTicker();
 const initTab = new URLSearchParams(location.search).get("tab");

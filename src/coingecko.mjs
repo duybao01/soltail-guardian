@@ -11,10 +11,46 @@ const memCache = new Map();
 
 export const COINGECKO_ATTRIBUTION = {
   provider: "CoinGecko",
-  text: "Data provided by CoinGecko",
-  url: "https://www.coingecko.com",
+  text: "Powered by CoinGecko API",
+  url: "https://www.coingecko.com/en/api",
   onchainUrl: "https://www.geckoterminal.com/solana/pools",
 };
+
+/**
+ * Fetch CoinGecko On-Chain Token Info & GT Security Metadata (`/onchain/networks/solana/tokens/{mint}/info`).
+ */
+export async function getTokenOnchainInfo(mint, env = {}) {
+  const cfg = buildConfig(env);
+  const base = cgBase(cfg);
+  const url = `${base.onchain}/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
+  try {
+    const { data, cached } = await fetchJsonWithCache(url, base.headers, 120_000);
+    const attr = data?.data?.attributes || {};
+    return {
+      source: cfg.tier === "pro" ? "coingecko-pro-onchain-info" : "geckoterminal-info",
+      cached,
+      mint,
+      name: attr.name || null,
+      symbol: attr.symbol || null,
+      coingeckoCoinId: attr.coingecko_coin_id || null,
+      gtScore: attr.gt_score != null ? Number(attr.gt_score) : null,
+      websites: attr.websites || [],
+      twitterHandle: attr.twitter_handle || null,
+      discordUrl: attr.discord_url || null,
+      telegramHandle: attr.telegram_handle || null,
+      description: attr.description ? String(attr.description).slice(0, 320) : null,
+      imageUrl: attr.image_url || null,
+      attribution: COINGECKO_ATTRIBUTION,
+    };
+  } catch (err) {
+    return {
+      source: "fallback-unavailable",
+      mint,
+      error: String(err?.message || err),
+      attribution: COINGECKO_ATTRIBUTION,
+    };
+  }
+}
 
 function getCache(key) {
   const hit = memCache.get(key);
