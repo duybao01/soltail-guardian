@@ -4,6 +4,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -14,3 +15,5 @@ jobs:
         with:
           node-version: '24'
       - run: npm test
+      - name: Verify Live Cloudflare Production Worker, MCP & Actions Manifest
+        run: curl -fsSL https://soltail-guardian.tranduybaocloud2026.workers.dev/health && curl -fsSL https://soltail-guardian.tranduybaocloud2026.workers.dev/actions.json
