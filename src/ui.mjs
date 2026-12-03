@@ -11,110 +11,117 @@ export function renderDashboardHtml(origin = "") {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>SolTail Guardian — Autonomous Solana Long-Tail Risk &amp; Liquidity AI Agent</title>
+  <title>SolTail Guardian v6.0 APEX — Autonomous Solana AI Security Agent &amp; Live SPL RugCheck Console</title>
   <style>
     :root {
-      --bg: #070b14;
-      --panel: #0f172a;
-      --panel2: #111c34;
-      --border: #1e293b;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --green: #22c55e;
-      --cyan: #06b6d4;
-      --purple: #a855f7;
-      --amber: #f59e0b;
-      --red: #ef4444;
-      --cg: #8dc63f;
+      --bg: #f4f7fb;
+      --panel: #ffffff;
+      --panel2: #f8fafc;
+      --border: #dce4ef;
+      --text: #0f172a;
+      --muted: #475569;
+      --green: #059669;
+      --cyan: #2563eb;
+      --purple: #4f46e5;
+      --amber: #d97706;
+      --red: #dc2626;
+      --cg: #4d7c0f;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: radial-gradient(circle at 15% 0%, #101b36 0%, var(--bg) 52%);
+      background: linear-gradient(180deg, #eef4fc 0%, var(--bg) 280px);
       color: var(--text);
       line-height: 1.5;
+      font-variant-numeric: tabular-nums;
     }
-    a { color: var(--cyan); text-decoration: none; }
+    a { color: var(--cyan); text-decoration: none; font-weight: 600; }
     a:hover { text-decoration: underline; }
-    .wrap { max-width: 1220px; margin: 0 auto; padding: 20px 18px 56px; }
+    .wrap { max-width: 1240px; margin: 0 auto; padding: 20px 18px 56px; }
     .topbar {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
-      border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 18px;
+      background: #ffffff; border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 18px; margin-bottom: 16px; box-shadow: 0 2px 10px rgba(15,23,42,0.04);
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .logo {
-      width: 42px; height: 42px; border-radius: 12px;
-      background: linear-gradient(135deg, #14f195 0%, #9945ff 55%, #8dc63f 100%);
-      display: grid; place-items: center; font-weight: 900; color: #050811; font-size: 18px;
+      width: 42px; height: 42px; border-radius: 11px;
+      background: linear-gradient(135deg, #0f172a 0%, #2563eb 100%);
+      display: grid; place-items: center; font-weight: 900; color: #ffffff; font-size: 16px;
+      box-shadow: 0 4px 12px rgba(37,99,235,0.22);
     }
-    h1 { margin: 0; font-size: 21px; letter-spacing: -0.02em; }
-    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; color: #0f172a; }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
     .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .pill {
-      font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px;
-      background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: var(--text);
+      font-size: 11.5px; font-weight: 700; padding: 5px 10px; border-radius: 999px;
+      background: #f1f5f9; border: 1px solid var(--border); color: #334155;
     }
-    .pill.cg { border-color: rgba(141,198,63,0.45); color: #b7eb73; background: rgba(141,198,63,0.09); }
-    .pill.sol { border-color: rgba(20,241,149,0.4); color: #5ef8ba; background: rgba(20,241,149,0.08); }
+    .pill.cg { border-color: #bef264; color: #3f6212; background: #f7fee7; }
+    .pill.sol { border-color: #bfdbfe; color: #1d4ed8; background: #eff6ff; }
     .ticker {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
     .tcard {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 11px; padding: 10px 13px;
+      box-shadow: 0 1px 4px rgba(15,23,42,0.03);
     }
     .tcard .sym { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
-    .tcard .px { font-size: 17px; font-weight: 800; margin-top: 2px; }
-    .tcard .chg { font-size: 12px; font-weight: 600; }
+    .tcard .px { font-size: 17px; font-weight: 800; margin-top: 2px; color: #0f172a; }
+    .tcard .chg { font-size: 12px; font-weight: 700; }
     .up { color: var(--green); }
     .down { color: var(--red); }
-    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .tab {
-      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      background: #ffffff; color: #475569; border: 1px solid var(--border);
       padding: 9px 14px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer;
     }
+    .tab:hover { border-color: #93c5fd; color: #0f172a; }
     .tab.active {
-      background: linear-gradient(135deg, rgba(20,241,149,0.16), rgba(153,69,255,0.18));
-      color: #fff; border-color: rgba(20,241,149,0.55);
+      background: #0f172a; color: #ffffff; border-color: #0f172a;
+      box-shadow: 0 3px 10px rgba(15,23,42,0.14);
     }
     .card {
       background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
-      margin-bottom: 16px;
+      margin-bottom: 16px; box-shadow: 0 2px 12px rgba(15,23,42,0.04);
     }
-    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
     input, select {
-      background: #091022; color: var(--text); border: 1px solid #293652; border-radius: 9px;
-      padding: 9px 12px; font-size: 13px; outline: none;
+      background: #ffffff; color: var(--text); border: 1px solid #cbd5e1; border-radius: 8px;
+      padding: 8px 11px; font-size: 13px; outline: none;
     }
-    input:focus, select:focus { border-color: var(--cyan); }
+    input:focus, select:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
     .grow { flex: 1; min-width: 240px; }
     button.btn {
-      background: linear-gradient(135deg, #14f195, #06b6d4); color: #041016; font-weight: 800;
-      border: 0; border-radius: 9px; padding: 9px 16px; font-size: 13px; cursor: pointer;
+      background: #2563eb; color: #ffffff; font-weight: 700;
+      border: 0; border-radius: 8px; padding: 9px 14px; font-size: 12.5px; cursor: pointer;
     }
+    button.btn:hover { background: #1d4ed8; }
     button.btn.sec {
-      background: #17233f; color: var(--text); border: 1px solid #2a3b63;
+      background: #f8fafc; color: #1e293b; border: 1px solid #cbd5e1;
     }
+    button.btn.sec:hover { border-color: #2563eb; color: #1d4ed8; }
     button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-    .stat .k { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 700; }
-    .stat .v { font-size: 20px; font-weight: 800; margin-top: 4px; }
+    .stat .k { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 700; letter-spacing: 0.04em; }
+    .stat .v { font-size: 20px; font-weight: 800; margin-top: 4px; color: #0f172a; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    th { font-size: 11px; text-transform: uppercase; color: #64748b; letter-spacing: 0.04em; background: #f8fafc; }
     .badge {
-      display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 800;
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 800;
     }
-    .PASS, .SAFE { background: rgba(34,197,94,0.16); color: #4ade80; border: 1px solid rgba(34,197,94,0.4); }
-    .WATCH, .CAUTION, .MEDIUM { background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); }
-    .REJECT, .DANGER, .CRITICAL, .HIGH { background: rgba(239,68,68,0.16); color: #f87171; border: 1px solid rgba(239,68,68,0.4); }
-    .INFO { background: rgba(6,182,212,0.14); color: #38bdf8; border: 1px solid rgba(6,182,212,0.35); }
+    .PASS, .SAFE { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .WATCH, .CAUTION, .MEDIUM { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .REJECT, .DANGER, .CRITICAL, .HIGH { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .INFO { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
     pre {
-      background: #060a14; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-      overflow-x: auto; font-size: 12px; max-height: 400px; color: #cbd5e1;
+      background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 12px;
+      overflow-x: auto; font-size: 12px; max-height: 400px; color: #e2e8f0;
     }
     .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
     .hidden { display: none; }
@@ -125,10 +132,15 @@ export function renderDashboardHtml(origin = "") {
     }
     .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
     .chip {
-      font-size: 11px; background: #131f3a; border: 1px solid #26365c; color: #cbd5e1;
-      padding: 4px 9px; border-radius: 7px; cursor: pointer;
+      font-size: 11.5px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #1e293b;
+      padding: 4px 10px; border-radius: 7px; cursor: pointer; font-weight: 600;
     }
-    .chip:hover { border-color: var(--cyan); color: #fff; }
+    .chip:hover { border-color: var(--cyan); color: #1d4ed8; background: #eff6ff; }
+    .cg-telemetry {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+      background: #f7fee7; border: 1px solid #bef264; border-radius: 10px; padding: 8px 13px;
+      margin-bottom: 14px; font-size: 12px; color: #365314;
+    }
   </style>
 </head>
 <body>
@@ -137,14 +149,23 @@ export function renderDashboardHtml(origin = "") {
       <div class="brand">
         <div class="logo">ST</div>
         <div>
-          <h1>SolTail Guardian</h1>
-          <div class="sub">Autonomous Solana Long-Tail Token Risk, Liquidity &amp; Execution AI Agent (MCP + Solana Actions/Blinks)</div>
+          <h1>SolTail Guardian <span class="badge INFO">v6.0 APEX · AI SECURITY</span></h1>
+          <div class="sub">Blowfish-Style Autonomous Solana SPL RugCheck Agent · Mint/Freeze/Top-10 RPC · CoinGecko Pro GT Score · 5-Tool MCP</div>
         </div>
       </div>
       <div class="pills">
-        <span class="pill sol">Solana Mainnet RPC + Devnet Blinks</span>
-        <span class="pill cg"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener" style="color:#c9f78d">Powered by CoinGecko API ↗</a></span>
-        <button id="btn-connect-wallet" class="btn" style="padding:6px 12px;font-size:12px">Connect Phantom / Solflare</button>
+        <span class="pill sol">Solana Mainnet RPC + Blinks</span>
+        <span class="pill cg"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener" style="color:#365314">Powered by CoinGecko Pro API ↗</a></span>
+        <button id="btn-connect-wallet" class="btn" style="padding:7px 12px;font-size:12px">Connect Phantom / Solflare</button>
+      </div>
+    </div>
+
+    <div class="cg-telemetry">
+      <div><strong>Live Security Pipeline:</strong> CoinGecko Pro (<code>/onchain/networks/solana/trending_pools</code> + <code>/tokens/{mint}/info</code>) ➔ Solana RPC (<code>getAccountInfo</code> + <code>getTokenLargestAccounts</code>)</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button id="btn-batch-bluechips" class="chip">Batch RugCheck: JUP·BONK·RAY·JTO·WIF</button>
+        <button id="btn-export-triage-csv" class="chip">Export CSV</button>
+        <button id="btn-export-triage-json" class="chip">Export JSON</button>
       </div>
     </div>
 
@@ -319,18 +340,21 @@ async function runTriage() {
     const limit = $("triage-limit").value;
     const r = await fetch("/api/triage?mode=" + encodeURIComponent(mode) + "&limit=" + encodeURIComponent(limit) + "&minScore=" + encodeURIComponent(minScore) + "&minLiquidityUsd=" + encodeURIComponent(minLiq));
     const d = await r.json();
+    window.__LAST_TRIAGE__ = d;
     const s = d.triage.summary;
     $("triage-stats").innerHTML =
       '<div class="stat"><div class="k">Pools Audited</div><div class="v">' + s.evaluated + '</div></div>' +
       '<div class="stat"><div class="k">Autonomous PASS</div><div class="v up">' + s.passed + '</div></div>' +
-      '<div class="stat"><div class="k">WATCH (Guardrail)</div><div class="v" style="color:#fbbf24">' + s.watch + '</div></div>' +
+      '<div class="stat"><div class="k">WATCH (Guardrail)</div><div class="v" style="color:#d97706">' + s.watch + '</div></div>' +
       '<div class="stat"><div class="k">Auto REJECT</div><div class="v down">' + s.rejected + '</div></div>';
 
     $("triage-body").innerHTML = d.triage.decisions.map((item, idx) => {
       const raw = d.items?.[idx];
       const oc = raw?.onchain;
       const authTxt = oc?.found
-        ? (oc.mintAuthorityRevoked ? "Mint Revoked" : "MINT ACTIVE") + " · " + (oc.freezeAuthorityRevoked ? "Freeze Revoked" : "FREEZE ACTIVE") + (oc.top10HoldersPct != null ? "<br/><span class='sub'>Top 10: " + oc.top10HoldersPct + "%</span>" : "")
+        ? '<span class="badge ' + (oc.mintAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.mintAuthorityRevoked ? "Mint Revoked ✓" : "MINT ACTIVE ✕") + '</span> ' +
+          '<span class="badge ' + (oc.freezeAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.freezeAuthorityRevoked ? "Freeze Revoked ✓" : "FREEZE ACTIVE ✕") + '</span>' +
+          (oc.top10HoldersPct != null ? "<br/><span class='sub'>Top-10 Concentration: <b>" + oc.top10HoldersPct + "%</b></span>" : "")
         : "<span class='sub'>RPC unverified</span>";
       return "<tr>" +
         "<td><b>" + esc(item.symbol) + "</b><br/><span class='mono sub'>" + esc(item.mint.slice(0, 6)) + "..." + esc(item.mint.slice(-4)) + "</span></td>" +
@@ -476,6 +500,63 @@ async function runMcp() {
 }
 
 $("btn-triage").addEventListener("click", runTriage);
+$("btn-batch-bluechips").addEventListener("click", async () => {
+  $("triage-body").innerHTML = '<tr><td colspan="7" class="sub">Running parallel live SPL + CoinGecko Pro RugCheck on JUP, BONK, RAY, JTO, WIF...</td></tr>';
+  try {
+    const res = await fetch("/api/batch-audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mints: [
+          "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+          "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+          "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+          "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+          "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+        ],
+      }),
+    });
+    const d = await res.json();
+    window.__LAST_TRIAGE__ = d;
+    const rows = d.results || [];
+    $("triage-stats").innerHTML =
+      '<div class="stat"><div class="k">Batch Audited</div><div class="v">' + rows.length + '</div></div>' +
+      '<div class="stat"><div class="k">SAFE / PASS</div><div class="v up">' + rows.filter((x) => x.verdict === "SAFE").length + '</div></div>' +
+      '<div class="stat"><div class="k">CAUTION</div><div class="v" style="color:#d97706">' + rows.filter((x) => x.verdict === "CAUTION").length + '</div></div>' +
+      '<div class="stat"><div class="k">DANGER</div><div class="v down">' + rows.filter((x) => x.verdict === "DANGER").length + '</div></div>';
+    $("triage-body").innerHTML = rows.map((x) =>
+      x.error
+        ? '<tr><td colspan="7" class="down">' + esc(x.mint) + ': ' + esc(x.error) + '</td></tr>'
+        : '<tr><td><b>' + esc(x.symbol) + '</b><br/><span class="mono sub">' + esc(x.mint.slice(0, 6)) + '...' + esc(x.mint.slice(-4)) + '</span></td>' +
+          '<td>' + fmtUsd(x.priceUsd) + '<br/><span class="sub">' + esc(x.name) + '</span></td>' +
+          '<td>' + fmtUsd(x.reserveUsd) + '</td>' +
+          '<td><span class="badge ' + (x.mintRevoked ? "PASS" : "REJECT") + '">' + (x.mintRevoked ? "Mint Revoked ✓" : "MINT ACTIVE ✕") + '</span> <span class="badge ' + (x.freezeRevoked ? "PASS" : "REJECT") + '">' + (x.freezeRevoked ? "Freeze Revoked ✓" : "FREEZE ACTIVE ✕") + '</span></td>' +
+          '<td><b>' + x.score + '/100</b> (' + esc(x.grade) + ')</td>' +
+          '<td><span class="badge ' + esc(x.verdict) + '">' + esc(x.verdict) + '</span></td>' +
+          '<td><button class="chip" data-jump-mint="' + esc(x.mint) + '">Inspect &amp; Blink</button></td></tr>'
+    ).join("");
+  } catch (e) {
+    $("triage-body").innerHTML = '<tr><td colspan="7" class="down">Batch error: ' + esc(e.message) + '</td></tr>';
+  }
+});
+$("btn-export-triage-csv").addEventListener("click", () => {
+  const data = window.__LAST_TRIAGE__;
+  const rows = data?.triage?.decisions || data?.results || [];
+  if (!rows.length) { alert("Run a scan first!"); return; }
+  const lines = ["symbol,mint,priceUsd,reserveUsd,score,grade,decision"];
+  for (const r of rows) lines.push([r.symbol, r.mint, r.priceUsd, r.reserveUsd, r.score, r.grade, r.decision || r.verdict].join(","));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\\n")], { type: "text/csv" }));
+  a.download = "soltail-v6-security-audit.csv";
+  a.click();
+});
+$("btn-export-triage-json").addEventListener("click", () => {
+  if (!window.__LAST_TRIAGE__) { alert("Run a scan first!"); return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(window.__LAST_TRIAGE__, null, 2)], { type: "application/json" }));
+  a.download = "soltail-v6-security-audit.json";
+  a.click();
+});
 $("btn-audit").addEventListener("click", runAudit);
 $("btn-export-audit").addEventListener("click", () => {
   if (!window.__LAST_AUDIT__) { alert("Run an audit first!"); return; }

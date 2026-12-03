@@ -68,12 +68,12 @@ export default {
         return jsonRes({
           ok: true,
           service: "soltail-guardian",
-          version: "3.0.0",
+          version: "6.0.0",
           mcpProtocol: MCP_PROTOCOL_VERSION,
           toolsCount: MCP_TOOLS.length,
           coingeckoTier: env.COINGECKO_API_KEY ? (env.COINGECKO_API_TIER || "pro") : "public-fallback",
           attribution: COINGECKO_ATTRIBUTION,
-          features: ["autonomous-triage", "coingecko-gt-token-intel", "batch-multi-mint-audit", "spl-authority-audit", "phantom-wallet-connect", "mcp-5-tools", "solana-blinks-v2.1.3"],
+          features: ["autonomous-triage", "coingecko-gt-token-intel", "batch-multi-mint-rugcheck", "spl-authority-top10-audit", "csv-json-audit-export", "phantom-wallet-connect", "mcp-5-tools", "solana-blinks-v2.1.3"],
           ts: new Date().toISOString(),
         });
       }
