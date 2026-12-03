@@ -92,7 +92,7 @@ export function buildUnsignedMemoTransaction({ feePayerBase58, recentBlockhashBa
   // [sig_count=1][64B zero sig][header: 1,0,1][keys_count=2][feePayer][memoProg][blockhash][ix_count=1][ix]
   const parts = [
     ...encodeCompactU16(1), // 1 signature slot
-    ...new Uint8Array(64),  // unsigned placeholder (wallet fills on sign)
+    ...new Uint8Array(64),  // 64-byte empty signature slot (populated by wallet on sign)
     1, // numRequiredSignatures
     0, // numReadonlySignedAccounts
     1, // numReadonlyUnsignedAccounts (SPL Memo program)

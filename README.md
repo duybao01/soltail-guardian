@@ -1,19 +1,19 @@
-# SolTail Guardian v4.0
+# SolTail Guardian v6.0 APEX
 
-> **Autonomous Solana Long-Tail Token Risk, CoinGecko GT Score, 6-Mint Batch Audit & Execution Intelligence AI Agent (MCP Server + CLI Agent + Solana Actions/Blinks)**
-> Built from scratch on **December 2, 2026** for **Long Tail: A CoinGecko API Hackathon on Solana (Track: AI Agents)**.
+> **Autonomous Solana Long-Tail Token Security Agent — Live SPL Mint/Freeze/Top-10 RPC Shields, CoinGecko Pro GT Score, 1-Click Batch RugCheck, CSV/JSON Export, 5-Tool MCP Server & Solana Actions/Blinks**
+> Built for **Long Tail: A CoinGecko API Hackathon on Solana (Track: AI Agents)**.
 
 [![SolTail Guardian CI](https://github.com/duybao01/soltail-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/duybao01/soltail-guardian/actions/workflows/ci.yml)
 [![Live Cloudflare Worker](https://img.shields.io/badge/Live_Demo-Cloudflare_Workers-F38020?logo=cloudflare)](https://soltail-guardian.tranduybaocloud2026.workers.dev)
 [![Try Solana Blink](https://img.shields.io/badge/Solana_Blink-dial.to_Preview-9945FF)](https://dial.to/?action=solana-action:https%3A%2F%2Fsoltail-guardian.tranduybaocloud2026.workers.dev%2Fapi%2Factions%2Fguard)
-[![Demo Video](https://img.shields.io/badge/Video_Demo-YouTube_1080p_(2:08)-FF0000?logo=youtube)](https://youtu.be/59aJfX_Pc3g)
-[![MCP Protocol](https://img.shields.io/badge/MCP-JSON--RPC_2.0_(5_Tools)-06b6d4)](https://soltail-guardian.tranduybaocloud2026.workers.dev/.well-known/mcp/server-card.json)
-
-![SolTail Guardian v4.0 — Live CoinGecko GT Score, Batch Audit & Solana Risk Engine](screenshots/soltail-v4-dashboard.png)
+[![Demo Video](https://img.shields.io/badge/Video_Demo-YouTube_1080p_%282:08%29-FF0000?logo=youtube)](https://youtu.be/59aJfX_Pc3g)
+[![MCP Protocol](https://img.shields.io/badge/MCP-JSON--RPC_2.0_%285_Tools%29-06b6d4)](https://soltail-guardian.tranduybaocloud2026.workers.dev/.well-known/mcp/server-card.json)
 [![Solana Actions](https://img.shields.io/badge/Solana_Blinks-v2.1.3_Devnet_Verified-14F195)](https://soltail-guardian.tranduybaocloud2026.workers.dev/actions.json)
 [![Data by CoinGecko](https://img.shields.io/badge/Data_Provided_By-CoinGecko-8DC63F)](https://www.coingecko.com)
 
-**Demo Video (1080p, 2:08 narrated walkthrough):** https://youtu.be/59aJfX_Pc3g
+![SolTail Guardian v6.0 APEX — Crisp Light-Slate Blowfish/RugCheck Security Console](screenshots/soltail-v6-dashboard.png)
+
+**Live Security Console:** https://soltail-guardian.tranduybaocloud2026.workers.dev · **Remote MCP:** `/mcp` · **Demo Video (1080p):** https://youtu.be/59aJfX_Pc3g
 
 ---
 
