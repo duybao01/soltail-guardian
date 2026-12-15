@@ -159,7 +159,7 @@ export function renderDashboardHtml(origin = "") {
         <div class="logo">ST</div>
         <div>
           <h1>SolTail Guardian <span class="badge INFO">v6.1 · FAIL-CLOSED AGENT</span></h1>
-          <div class="sub">Owner-Grouped Non-LP Concentration · On-Chain DEX LP Vault Proof · CoinGecko Analyst+ Holders · Hashed 5-Tool MCP</div>
+          <div class="sub">Owner-Grouped Non-LP Concentration · On-Chain DEX LP Vault Proof · CoinGecko Analyst+ Holders · Hashed 6-Tool MCP</div>
         </div>
       </div>
       <div class="pills">
@@ -270,10 +270,11 @@ export function renderDashboardHtml(origin = "") {
     <section id="panel-mcp" class="card hidden">
       <div class="controls">
         <select id="mcp-preset">
-          <option value="list">tools/list — Discover all 5 Agent MCP Tools</option>
+          <option value="list">tools/list — Discover all 6 Agent MCP Tools</option>
           <option value="audit">tools/call — audit_solana_token (JUP + Evidence Bundle)</option>
           <option value="sim">tools/call — simulate_swap_guardrail (BONK, $5,000)</option>
           <option value="triage">tools/call — autonomous_watchlist_triage (top 4 trending)</option>
+          <option value="forensics">tools/call — inspect_pool_orderflow_forensics (JUP, 300 trades)</option>
         </select>
         <button id="btn-mcp" class="btn">Send Live JSON-RPC 2.0 to /mcp</button>
       </div>
@@ -536,6 +537,7 @@ async function runMcp() {
   if (preset === "list") payload = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
   else if (preset === "audit") payload = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "audit_solana_token", arguments: { mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" } } };
   else if (preset === "sim") payload = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "simulate_swap_guardrail", arguments: { mint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", tradeUsd: 5000 } } };
+  else if (preset === "forensics") payload = { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "inspect_pool_orderflow_forensics", arguments: { mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" } } };
   else payload = { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "autonomous_watchlist_triage", arguments: { mode: "trending", limit: 4 } } };
 
   $("mcp-out").textContent = "POST /mcp " + JSON.stringify(payload) + "\\n\\nWaiting for live MCP response...";

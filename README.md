@@ -83,6 +83,17 @@ SolTail Guardian uses live CoinGecko endpoints with per-hostname RFC 9110 `Retry
 
 ## 5. Local Setup & Verification
 
+### .env.example
+
+Use `.env.example` as a template and set these variables in your local shell before running the live suite or CLI.
+
+| Variable | Purpose |
+| --- | --- |
+| `COINGECKO_API_KEY` | CoinGecko API key. Use an Analyst+ key for live holder-chart verification. |
+| `COINGECKO_API_TIER` | Set to `pro` for a paid key or `demo` for a Demo key. The live suite uses `pro` when a key is supplied. |
+| `SOLANA_MAINNET_RPC` | Optional Solana Mainnet RPC URL. The service includes built-in public Mainnet endpoints. |
+| `HELIUS_MAINNET_RPC` | Optional Helius Solana Mainnet RPC URL. When configured, the service tries it first. |
+
 ```bash
 # 1. Run deterministic unit & fail-closed contract suite
 npm test

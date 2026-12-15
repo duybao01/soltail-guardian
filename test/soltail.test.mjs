@@ -470,6 +470,9 @@ test("4. Base58, pure-JS SPL Memo TX, canonical JSON, normalizePool nullable fie
   assert.ok(html.includes(OWNERSHIP_DISCLOSURE));
   assert.ok(html.includes("Data provided by CoinGecko"));
   assert.ok(html.includes("Simulate Solana Mainnet Blink TX"));
+  assert.ok(html.includes("Hashed 6-Tool MCP"));
+  assert.ok(html.includes("Discover all 6 Agent MCP Tools"));
+  assert.ok(html.includes('<option value="forensics">tools/call — inspect_pool_orderflow_forensics (JUP, 300 trades)</option>'));
   assert.doesNotMatch(html, /Devnet Blink/i);
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script && script.length > 500);
