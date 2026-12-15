@@ -413,20 +413,18 @@ async function runAudit() {
   $("lp-proof-output").innerHTML = "";
   $("blink-output").innerHTML = "";
   try {
-    const [aRes, sRes, forensic] = await Promise.all([
-      fetch("/api/audit/" + encodeURIComponent(mint)),
-      fetch("/api/simulate?mint=" + encodeURIComponent(mint) + "&tradeUsd=" + encodeURIComponent(tradeUsd)),
-      fetch("/api/forensics/" + encodeURIComponent(mint))
-        .then(async (res) => {
-          if (!res.ok) throw new Error("Forensics endpoint returned HTTP " + res.status);
-          const body = await res.json();
-          if (!body?.forensics) throw new Error(body?.error || "Forensics data is unavailable");
-          return body;
-        })
-        .catch((error) => ({ forensics: { verdict: "UNVERIFIED", tradeCount: 0, uniqueTraders: 0 }, ownershipDisclosure: "Orderflow forensics unavailable: " + error.message })),
-    ]);
+    const aRes = await fetch("/api/audit/" + encodeURIComponent(mint));
     const a = await aRes.json();
+    const sRes = await fetch("/api/simulate?mint=" + encodeURIComponent(mint) + "&tradeUsd=" + encodeURIComponent(tradeUsd));
     const sim = await sRes.json();
+    const forensic = await fetch("/api/forensics/" + encodeURIComponent(mint))
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Forensics endpoint returned HTTP " + res.status);
+        const body = await res.json();
+        if (!body?.forensics) throw new Error(body?.error || "Forensics data is unavailable");
+        return body;
+      })
+      .catch((error) => ({ forensics: { verdict: "UNVERIFIED", tradeCount: 0, uniqueTraders: 0 }, ownershipDisclosure: "Orderflow forensics unavailable: " + error.message }));
     if (a.error) throw new Error(a.error);
     const g = sim.guardrail || {};
     const hc = a.holdersChart7d;
