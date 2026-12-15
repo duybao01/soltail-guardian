@@ -674,8 +674,11 @@ export async function getSolanaTokenDetail(mintAddress, env = {}) {
   };
 }
 
+const PRICE_BATCH_SIZE = 30;
+const MAX_PRICE_BATCHES = 15;
+
 /**
- * Batch-fetch CoinGecko On-Chain USD prices in groups of up to 30 Solana SPL mints.
+ * Batch-fetch CoinGecko On-Chain USD prices for up to 450 unique Solana SPL mints.
  */
 export async function getSolanaTokenPricesBatch(mints = [], env = {}) {
   const unique = [...new Set(mints.map((m) => String(m || "").trim()).filter(Boolean))];
@@ -685,8 +688,9 @@ export async function getSolanaTokenPricesBatch(mints = [], env = {}) {
   const base = cgBase(cfg);
   let source = cfg.tier === "pro" ? "coingecko-pro-onchain" : cfg.tier === "demo" ? "coingecko-demo-onchain" : "coingecko-onchain-geckoterminal";
   const prices = {};
-  for (let offset = 0; offset < unique.length; offset += 30) {
-    const batch = unique.slice(offset, offset + 30);
+  const limit = Math.min(unique.length, MAX_PRICE_BATCHES * PRICE_BATCH_SIZE);
+  for (let offset = 0; offset < limit; offset += PRICE_BATCH_SIZE) {
+    const batch = unique.slice(offset, offset + PRICE_BATCH_SIZE);
     const path = `/simple/networks/solana/token_price/${batch.join(",")}`;
     const primaryUrl = `${base.onchain}${path}`;
     const fallbackUrl = `https://api.geckoterminal.com/api/v2${path}`;

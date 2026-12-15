@@ -141,6 +141,10 @@ export default {
 
     try {
       // 1. Web Console
+      if (path === "/favicon.ico" && request.method === "GET") {
+        return new Response(null, { status: 204 });
+      }
+
       if (path === "/" && request.method === "GET") {
         return new Response(renderDashboardHtml(origin), {
           headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },

@@ -424,7 +424,7 @@ async function runAudit() {
     const aRes = await fetch("/api/audit/" + encodeURIComponent(mint));
     const a = await aRes.json();
     const sRes = await fetch("/api/simulate?mint=" + encodeURIComponent(mint) + "&tradeUsd=" + encodeURIComponent(tradeUsd));
-    const sim = await sRes.json();
+    const sim = await sRes.json().catch(() => null);
     const forensic = await fetch("/api/forensics/" + encodeURIComponent(mint))
       .then(async (res) => {
         if (!res.ok) throw new Error("Forensics endpoint returned HTTP " + res.status);
@@ -434,7 +434,11 @@ async function runAudit() {
       })
       .catch((error) => ({ forensics: { verdict: "UNVERIFIED", tradeCount: 0, uniqueTraders: 0 }, ownershipDisclosure: "Orderflow forensics unavailable: " + error.message }));
     if (a.error) throw new Error(a.error);
-    const g = sim.guardrail || {};
+    const g = !sRes.ok || sim?.error || !sim?.guardrail ? {
+      recommendedAction: "ABORT",
+      rationale: sim?.guardrail?.rationale || sim?.error || ("Swap guardrail HTTP " + sRes.status),
+      failClosed: true,
+    } : sim.guardrail;
     const hc = a.holdersChart7d;
     const cgTh = a.coingeckoTopHolders;
     const holderChartTxt = hc?.status === "AVAILABLE"

@@ -38,7 +38,7 @@ import {
   isValidSolanaAddress,
   solanaRpc,
 } from "../src/solana.mjs";
-import { COINGECKO_ATTRIBUTION, clearCoingeckoState, fetchPoolRecentTrades, fetchUpstreamJson, getSolanaTokenDetail, normalizePool, parseRetryAfterSeconds } from "../src/coingecko.mjs";
+import { COINGECKO_ATTRIBUTION, clearCoingeckoState, fetchPoolRecentTrades, fetchUpstreamJson, getSolanaTokenDetail, getSolanaTokenPricesBatch, normalizePool, parseRetryAfterSeconds } from "../src/coingecko.mjs";
 import { MCP_TOOLS, executePoolOrderflowForensics, executeScan, executeSwapGuardrail, executeTokenAudit, executeWalletExposure, handleMcpJsonRpc, mapWithConcurrency } from "../src/mcp.mjs";
 import { clearJupiterState, fetchJupiterSwapQuote, hasValidJupiterRoutePlan, hasValidOtherAmountThreshold, parseJupiterPriceImpact, USDC_MINT } from "../src/jupiter.mjs";
 import { analyzePoolOrderflowForensics } from "../src/risk-engine.mjs";
@@ -673,6 +673,35 @@ test("audit UI preserves audit and guardrail when forensics returns an HTTP erro
   assert.match(element("audit-output").innerHTML, /Forensics endpoint returned HTTP 503/);
   assert.equal(context.window.__LAST_AUDIT__.audit, audit);
   assert.equal(element("btn-audit").disabled, false);
+});
+
+test("audit UI renders an ABORT guardrail when simulation returns HTTP 503", async () => {
+  const html = renderDashboardHtml();
+  const start = html.indexOf("async function runAudit() {");
+  const end = html.indexOf("async function runBlinkSim()", start);
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, { value: id === "audit-mint" ? JUP_MINT : "2500", innerHTML: "" });
+    return elements.get(id);
+  };
+  const responses = [
+    Response.json({ token: { name: "Jupiter", symbol: "JUP" }, risk: { verdict: "CAUTION", findings: [] } }),
+    Response.json({ error: "RPC unavailable", guardrail: { recommendedAction: "EXECUTE" } }, { status: 503 }),
+    Response.json({ forensics: { verdict: "UNVERIFIED" } }),
+  ];
+  const context = {
+    $: element,
+    fetch: async () => responses.shift(),
+    esc: (value) => String(value ?? ""),
+    fmtUsd: (value) => String(value ?? "Unavailable"),
+    fmtPct: (value) => String(value ?? "Unavailable"),
+    window: {},
+  };
+  await runInNewContext(html.slice(start, end) + "\nrunAudit();", context);
+  assert.match(element("audit-output").innerHTML, /<span class="badge REJECT">ABORT<\/span>/);
+  assert.doesNotMatch(element("audit-output").innerHTML, /\bEXECUTE\b/);
+  assert.match(element("audit-output").innerHTML, /<div class="sub" style="margin-top:8px">RPC unavailable<\/div>/);
+  assert.equal(context.window.__LAST_AUDIT__.guardrail.failClosed, true);
 });
 
 test("pool orderflow forensics verifies an explicit pool belongs to the supplied mint", async (t) => {
@@ -4287,6 +4316,26 @@ test("bare Raydium dexId without poolType requires manual review", () => {
   assert.equal(guardrail.estimatedSlippagePct, null);
   assert.equal(guardrail.failClosed, true);
   assert.equal(guardrail.recommendedAction, "REQUIRE_MANUAL_REVIEW");
+});
+
+test("CoinGecko price batching leaves mints beyond the 15th batch unpriced", async (t) => {
+  clearCoingeckoState();
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const mints = Array.from({ length: 500 }, (_, i) =>
+    "1".repeat(30) + alphabet[Math.floor(i / alphabet.length)] + alphabet[i % alphabet.length]);
+  const prefix = "/api/v2/simple/networks/solana/token_price/";
+  const fetchMock = t.mock.method(globalThis, "fetch", async (input) => {
+    const { pathname } = new URL(input);
+    assert.ok(pathname.startsWith(prefix));
+    const batch = pathname.slice(prefix.length).split(",");
+    assert.equal(batch.length, 30);
+    return Response.json({ data: { attributes: { token_prices: Object.fromEntries(batch.map((mint) => [mint, "1"])) } } });
+  });
+
+  const { prices } = await getSolanaTokenPricesBatch(mints);
+  assert.equal(fetchMock.mock.callCount(), 15);
+  assert.deepEqual(Object.keys(prices), mints.slice(0, 450));
+  assert.deepEqual(mints.filter((mint) => !Object.hasOwn(prices, mint)), mints.slice(450));
 });
 
 test("wallet values all distinct mints across CoinGecko batches and reports missing prices", async (t) => {
