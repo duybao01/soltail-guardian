@@ -8,7 +8,6 @@
   },
   "vars": {
     "SOLANA_MAINNET_RPC": "https://solana-rpc.publicnode.com",
-    "SOLANA_DEVNET_RPC": "https://api.devnet.solana.com",
     "COINGECKO_API_TIER": "pro"
   }
 }

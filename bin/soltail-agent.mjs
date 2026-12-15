@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SolTail Guardian — Standalone Autonomous CLI & Stdio MCP Agent.
+ * SolTail Guardian v6.1 — Standalone Fail-Closed Autonomous CLI & Stdio MCP Agent.
  * Usage:
  *   node bin/soltail-agent.mjs triage --mode=trending --limit=5 --min-score=65
  *   node bin/soltail-agent.mjs audit JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
@@ -12,8 +12,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { executeScan, executeTokenAudit, executeWalletExposure, handleMcpJsonRpc } from "../src/mcp.mjs";
-import { runAutonomousPolicyTriage, simulateSwapGuardrail } from "../src/risk-engine.mjs";
+import { COINGECKO_ATTRIBUTION, UpstreamError } from "../src/coingecko.mjs";
+import { executeScan, executeSwapAudit, executeTokenAudit, executeWalletExposure, handleMcpJsonRpc } from "../src/mcp.mjs";
+import { OWNERSHIP_DISCLOSURE, runAutonomousPolicyTriage, simulateSwapGuardrail } from "../src/risk-engine.mjs";
 
 function loadDotEnv() {
   const envPath = path.join(process.cwd(), ".env");
@@ -79,17 +80,21 @@ async function main() {
       console.log(JSON.stringify({ scan, triage }, null, 2));
       return;
     }
-    console.log(`\nSolTail Guardian Autonomous Triage (${mode.toUpperCase()} | Data provided by CoinGecko + Solana RPC)`);
-    console.log(`Summary: ${triage.summary.evaluated} audited | PASS=${triage.summary.passed} | WATCH=${triage.summary.watch} | REJECT=${triage.summary.rejected}\n`);
+    console.log(`\nSolTail Guardian v6.1 Fail-Closed Triage (${mode.toUpperCase()} | Data provided by CoinGecko + Solana Mainnet RPC)`);
+    console.log(`Disclosure: ${OWNERSHIP_DISCLOSURE}`);
+    console.log(`Summary: ${triage.summary.evaluated} audited | PASS=${triage.summary.passed} | WATCH=${triage.summary.watch} | REJECT=${triage.summary.rejected} | FAIL_CLOSED=${triage.summary.unverifiedFailClosed}\n`);
     for (const d of triage.decisions) {
-      console.log(`[${d.decision.padEnd(6)}] ${d.symbol.padEnd(10)} | Score=${String(d.score).padStart(3)}/100 (${d.grade.padEnd(2)}) | Liq=$${Math.round(d.reserveUsd).toLocaleString("en-US").padStart(10)} | MaxSafe=$${d.maxSafeTradeUsd} | ${d.reasons[0]}`);
+      const liqTxt = d.reserveUsd !== null ? `$${Math.round(d.reserveUsd).toLocaleString("en-US")}` : "Unavailable";
+      const safeTxt = d.maxSafeTradeUsd !== null ? `$${d.maxSafeTradeUsd}` : "Unavailable";
+      const top10Txt = d.nonLpTop10OwnersPct !== null ? `${d.nonLpTop10OwnersPct}%` : "Unverified";
+      console.log(`[${d.decision.padEnd(6)}] ${d.symbol.padEnd(10)} | Score=${String(d.score).padStart(3)}/100 (${d.grade.padEnd(10)}) | NonLP-Top10=${top10Txt.padStart(10)} | Liq=${liqTxt.padStart(11)} | MaxSafe=${safeTxt} | ${d.reasons[0]}`);
     }
     return;
   }
 
   if (cmd === "audit") {
     const mint = positional[1] || "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
-    const audit = await executeTokenAudit(mint, env);
+    const audit = await executeTokenAudit(mint, env, undefined, { throwOnRpcError: true });
     console.log(JSON.stringify(audit, null, 2));
     return;
   }
@@ -97,13 +102,17 @@ async function main() {
   if (cmd === "simulate") {
     const mint = positional[1] || "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
     const tradeUsd = Number(positional[2] || 5000);
-    const audit = await executeTokenAudit(mint, env);
-    const guardrail = simulateSwapGuardrail({
-      tradeUsd,
-      reserveUsd: audit.primaryPool?.reserveUsd ?? audit.token?.totalReserveUsd ?? 0,
-      riskScore: audit.risk.score,
-    });
-    console.log(JSON.stringify({ mint, symbol: audit.token.symbol, risk: audit.risk.verdict, guardrail }, null, 2));
+    const audit = await executeSwapAudit(mint, env);
+    const guardrail = simulateSwapGuardrail({ tradeUsd, audit });
+    console.log(JSON.stringify({
+      mint,
+      symbol: audit.token.symbol,
+      risk: audit.risk.verdict,
+      failClosed: guardrail.failClosed,
+      guardrail,
+      evidenceBundle: audit.evidenceBundle,
+      ownershipDisclosure: OWNERSHIP_DISCLOSURE,
+    }, null, 2));
     return;
   }
 
@@ -114,11 +123,25 @@ async function main() {
     return;
   }
 
-  console.error(`Unknown command: ${cmd}. Supported: triage, scan, audit <mint>, simulate <mint> <usd>, wallet <address>, mcp-stdio`);
-  process.exit(1);
+  throw new UpstreamError(
+    `Unknown command: ${cmd}. Supported: triage, scan, audit <mint>, simulate <mint> <usd>, wallet <address>, mcp-stdio`,
+    { status: 400, code: "UNKNOWN_COMMAND" }
+  );
 }
 
 main().catch((err) => {
-  console.error("SolTail Agent Error:", err.message);
-  process.exit(1);
+  console.log(JSON.stringify({
+    ok: false,
+    error: String(err?.message ?? err),
+    code: err instanceof UpstreamError ? err.code : "CLI_ERROR",
+    ...(err?.retryAfter != null ? { retryAfter: err.retryAfter } : {}),
+    guardrail: {
+      recommendedAction: "ABORT",
+      failClosed: true,
+      rationale: err?.details?.guardrail?.rationale ?? "The command could not complete with verified data.",
+    },
+    ownershipDisclosure: OWNERSHIP_DISCLOSURE,
+    attribution: COINGECKO_ATTRIBUTION,
+  }));
+  process.exitCode = 1;
 });

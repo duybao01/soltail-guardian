@@ -1,8 +1,11 @@
 /**
- * Sleek dark-mode interactive web console for SolTail Guardian.
- * Showcases live CoinGecko v3 benchmarks, autonomous Solana long-tail triage,
- * deep SPL mint auditing, wallet exposure scanning, Solana Actions/Blinks, and MCP playground.
+ * SolTail Guardian v6.1 — Interactive Fail-Closed Web Console.
+ * Showcases live CoinGecko v3 benchmarks, autonomous fail-closed Solana triage,
+ * owner-grouped non-LP holder analysis with on-chain DEX LP vault proofs,
+ * CoinGecko Analyst+ holder trend, Solana Mainnet Blinks, and Remote MCP playground.
  */
+
+import { OWNERSHIP_DISCLOSURE } from "./risk-engine.mjs";
 
 export function renderDashboardHtml(origin = "") {
   const safeOrigin = String(origin || "").replace(/\/$/, "");
@@ -11,7 +14,7 @@ export function renderDashboardHtml(origin = "") {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>SolTail Guardian v6.0 APEX — Autonomous Solana AI Security Agent &amp; Live SPL RugCheck Console</title>
+  <title>SolTail Guardian v6.1 — Fail-Closed Solana AI Security Agent &amp; MCP Server</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -42,7 +45,7 @@ export function renderDashboardHtml(origin = "") {
     .topbar {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
       background: #ffffff; border: 1px solid var(--border); border-radius: 14px;
-      padding: 14px 18px; margin-bottom: 16px; box-shadow: 0 2px 10px rgba(15,23,42,0.04);
+      padding: 14px 18px; margin-bottom: 12px; box-shadow: 0 2px 10px rgba(15,23,42,0.04);
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .logo {
@@ -60,6 +63,11 @@ export function renderDashboardHtml(origin = "") {
     }
     .pill.cg { border-color: #bef264; color: #3f6212; background: #f7fee7; }
     .pill.sol { border-color: #bfdbfe; color: #1d4ed8; background: #eff6ff; }
+    .disclosure-banner {
+      background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px;
+      padding: 8px 13px; margin-bottom: 12px; font-size: 12px; color: #1e3a8a;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+    }
     .ticker {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;
       margin-bottom: 16px;
@@ -116,6 +124,7 @@ export function renderDashboardHtml(origin = "") {
     }
     .PASS, .SAFE { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
     .WATCH, .CAUTION, .MEDIUM { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .UNKNOWN, .UNVERIFIED, .REQUIRE_MANUAL_REVIEW { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; }
     .REJECT, .DANGER, .CRITICAL, .HIGH { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
     .INFO { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
@@ -149,19 +158,24 @@ export function renderDashboardHtml(origin = "") {
       <div class="brand">
         <div class="logo">ST</div>
         <div>
-          <h1>SolTail Guardian <span class="badge INFO">v6.0 APEX · AI SECURITY</span></h1>
-          <div class="sub">Blowfish-Style Autonomous Solana SPL RugCheck Agent · Mint/Freeze/Top-10 RPC · CoinGecko Pro GT Score · 5-Tool MCP</div>
+          <h1>SolTail Guardian <span class="badge INFO">v6.1 · FAIL-CLOSED AGENT</span></h1>
+          <div class="sub">Owner-Grouped Non-LP Concentration · On-Chain DEX LP Vault Proof · CoinGecko Analyst+ Holders · Hashed 5-Tool MCP</div>
         </div>
       </div>
       <div class="pills">
         <span class="pill sol">Solana Mainnet RPC + Blinks</span>
-        <span class="pill cg"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener" style="color:#365314">Powered by CoinGecko Pro API ↗</a></span>
+        <span class="pill cg"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener" style="color:#365314">Data provided by CoinGecko ↗</a></span>
         <button id="btn-connect-wallet" class="btn" style="padding:7px 12px;font-size:12px">Connect Phantom / Solflare</button>
       </div>
     </div>
 
+    <div class="disclosure-banner">
+      <div><strong>Ownership Disclosure:</strong> ${OWNERSHIP_DISCLOSURE}</div>
+      <div><strong>Fail-Closed Policy:</strong> Unverified holders or liquidity -&gt; <code>UNKNOWN</code> (never <code>SAFE</code> / <code>PASS</code>)</div>
+    </div>
+
     <div class="cg-telemetry">
-      <div><strong>Live Security Pipeline:</strong> CoinGecko Pro (<code>/onchain/networks/solana/trending_pools</code> + <code>/tokens/{mint}/info</code>) ➔ Solana RPC (<code>getAccountInfo</code> + <code>getTokenLargestAccounts</code>)</div>
+      <div><strong>Live Verification Pipeline:</strong> CoinGecko On-Chain (<code>trending_pools</code>, <code>tokens/{mint}/info</code>, <code>top_holders</code>, <code>holders_chart</code>) -&gt; Solana Mainnet RPC (<code>getAccountInfo</code>, <code>getTokenLargestAccounts</code>, <code>getMultipleAccounts</code> owner/program LP proof)</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button id="btn-batch-bluechips" class="chip">Batch RugCheck: JUP·BONK·RAY·JTO·WIF</button>
         <button id="btn-export-triage-csv" class="chip">Export CSV</button>
@@ -175,7 +189,7 @@ export function renderDashboardHtml(origin = "") {
 
     <div class="tabs">
       <button class="tab active" data-tab="triage">1. Autonomous Agent Triage</button>
-      <button class="tab" data-tab="audit">2. Deep Mint Audit + Swap Guardrail + Blink</button>
+      <button class="tab" data-tab="audit">2. Deep Mint Audit + LP Vault Proof + Blink</button>
       <button class="tab" data-tab="wallet">3. Solana Wallet Exposure Guard</button>
       <button class="tab" data-tab="mcp">4. Live MCP Server Playground</button>
     </div>
@@ -196,7 +210,7 @@ export function renderDashboardHtml(origin = "") {
         <button id="btn-triage" class="btn">Run Autonomous Agent Loop</button>
       </div>
       <div class="sub" style="margin-bottom:12px">
-        Fetches live Solana long-tail DEX pools from CoinGecko On-Chain API, verifies SPL <code>mintAuthority</code>, <code>freezeAuthority</code> &amp; top-10 holder concentration via Solana RPC, then autonomously classifies each token into <b>PASS</b>, <b>WATCH</b>, or <b>REJECT</b>.
+        Fetches live Solana long-tail DEX pools from CoinGecko On-Chain API, verifies SPL <code>mintAuthority</code>, <code>freezeAuthority</code>, owner-grouped holder concentration &amp; on-chain DEX LP vault program IDs via Solana Mainnet RPC, then classifies each token into <b>PASS</b>, <b>WATCH</b>, or <b>REJECT</b> (fail-closed on missing proofs).
       </div>
       <div id="triage-stats" class="stats"></div>
       <div style="overflow-x:auto">
@@ -206,7 +220,7 @@ export function renderDashboardHtml(origin = "") {
               <th>Token / Mint</th>
               <th>Price &amp; 24h Vol</th>
               <th>Pool Reserve</th>
-              <th>Solana Authorities &amp; Top-10</th>
+              <th>Solana Authorities &amp; Non-LP Top-10</th>
               <th>Score</th>
               <th>Agent Decision</th>
               <th>Action</th>
@@ -233,11 +247,12 @@ export function renderDashboardHtml(origin = "") {
         <input id="audit-mint" class="grow mono" value="JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" placeholder="Paste any Solana SPL mint address..." />
         <input id="audit-trade-usd" type="number" value="2500" min="10" step="100" style="width:140px" title="Proposed Trade USD" />
         <button id="btn-audit" class="btn">Audit Token &amp; Simulate Guardrail</button>
-        <button id="btn-blink-sim" class="btn sec">Simulate Solana Devnet Blink TX</button>
-        <button id="btn-export-audit" class="btn sec">Export Audit JSON</button>
+        <button id="btn-blink-sim" class="btn sec">Simulate Solana Mainnet Blink TX</button>
+        <button id="btn-export-audit" class="btn sec">Export Evidence JSON</button>
       </div>
       <div id="token-intel-banner" class="sub" style="margin-bottom:10px"></div>
       <div id="audit-output" class="grid2"></div>
+      <div id="lp-proof-output" style="margin-top:14px"></div>
       <div id="blink-output" style="margin-top:14px"></div>
     </section>
 
@@ -256,7 +271,7 @@ export function renderDashboardHtml(origin = "") {
       <div class="controls">
         <select id="mcp-preset">
           <option value="list">tools/list — Discover all 5 Agent MCP Tools</option>
-          <option value="audit">tools/call — audit_solana_token (JUP)</option>
+          <option value="audit">tools/call — audit_solana_token (JUP + Evidence Bundle)</option>
           <option value="sim">tools/call — simulate_swap_guardrail (BONK, $5,000)</option>
           <option value="triage">tools/call — autonomous_watchlist_triage (top 4 trending)</option>
         </select>
@@ -270,10 +285,10 @@ export function renderDashboardHtml(origin = "") {
 
     <div class="footer">
       <div>
-        <b>SolTail Guardian</b> · Built for <i>Long Tail: A CoinGecko API Hackathon on Solana</i> · Zero-custody, deterministic &amp; open-source.
+        <b>SolTail Guardian v6.1</b> · ${OWNERSHIP_DISCLOSURE}
       </div>
       <div>
-        Market &amp; On-Chain DEX <a href="https://www.coingecko.com" target="_blank" rel="noopener">Data provided by CoinGecko</a> · Live SPL verification via Solana RPC
+        Market &amp; On-Chain DEX <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Data provided by CoinGecko</a> · Live SPL &amp; LP Vault verification via Solana Mainnet RPC
       </div>
     </div>
   </div>
@@ -281,7 +296,8 @@ export function renderDashboardHtml(origin = "") {
 <script>
 const $ = (id) => document.getElementById(id);
 const fmtUsd = (n) => {
-  const v = Number(n || 0);
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return "Unavailable";
+  const v = Number(n);
   if (v >= 1e9) return "$" + (v / 1e9).toFixed(2) + "B";
   if (v >= 1e6) return "$" + (v / 1e6).toFixed(2) + "M";
   if (v >= 1e3) return "$" + (v / 1e3).toFixed(1) + "K";
@@ -289,6 +305,7 @@ const fmtUsd = (n) => {
   if (v > 0) return "$" + v.toPrecision(4);
   return "$0.00";
 };
+const fmtPct = (n) => (n === null || n === undefined || !Number.isFinite(Number(n))) ? "Unverified" : Number(n).toFixed(2) + "%";
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 document.querySelectorAll(".tab").forEach((btn) => {
@@ -299,7 +316,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
   });
 });
 
-document.querySelectorAll(".chip").forEach((c) => {
+document.querySelectorAll(".chip[data-mint]").forEach((c) => {
   c.addEventListener("click", () => {
     $("audit-mint").value = c.dataset.mint;
     runAudit();
@@ -332,7 +349,7 @@ async function loadTicker() {
 
 async function runTriage() {
   $("btn-triage").disabled = true;
-  $("triage-body").innerHTML = '<tr><td colspan="7" class="sub">Running autonomous CoinGecko On-Chain + Solana RPC agent scan...</td></tr>';
+  $("triage-body").innerHTML = '<tr><td colspan="7" class="sub">Running fail-closed CoinGecko On-Chain + Solana Mainnet RPC agent scan...</td></tr>';
   try {
     const mode = $("triage-mode").value;
     const minScore = $("triage-min-score").value;
@@ -340,28 +357,31 @@ async function runTriage() {
     const limit = $("triage-limit").value;
     const r = await fetch("/api/triage?mode=" + encodeURIComponent(mode) + "&limit=" + encodeURIComponent(limit) + "&minScore=" + encodeURIComponent(minScore) + "&minLiquidityUsd=" + encodeURIComponent(minLiq));
     const d = await r.json();
+    if (d.error) throw new Error(d.error);
     window.__LAST_TRIAGE__ = d;
     const s = d.triage.summary;
     $("triage-stats").innerHTML =
       '<div class="stat"><div class="k">Pools Audited</div><div class="v">' + s.evaluated + '</div></div>' +
       '<div class="stat"><div class="k">Autonomous PASS</div><div class="v up">' + s.passed + '</div></div>' +
       '<div class="stat"><div class="k">WATCH (Guardrail)</div><div class="v" style="color:#d97706">' + s.watch + '</div></div>' +
-      '<div class="stat"><div class="k">Auto REJECT</div><div class="v down">' + s.rejected + '</div></div>';
+      '<div class="stat"><div class="k">Auto REJECT</div><div class="v down">' + s.rejected + '</div></div>' +
+      '<div class="stat"><div class="k">Fail-Closed</div><div class="v" style="color:#5b21b6">' + s.unverifiedFailClosed + '</div></div>';
 
     $("triage-body").innerHTML = d.triage.decisions.map((item, idx) => {
       const raw = d.items?.[idx];
       const oc = raw?.onchain;
       const authTxt = oc?.found
-        ? '<span class="badge ' + (oc.mintAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.mintAuthorityRevoked ? "Mint Revoked ✓" : "MINT ACTIVE ✕") + '</span> ' +
-          '<span class="badge ' + (oc.freezeAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.freezeAuthorityRevoked ? "Freeze Revoked ✓" : "FREEZE ACTIVE ✕") + '</span>' +
-          (oc.top10HoldersPct != null ? "<br/><span class='sub'>Top-10 Concentration: <b>" + oc.top10HoldersPct + "%</b></span>" : "")
-        : "<span class='sub'>RPC unverified</span>";
+        ? '<span class="badge ' + (oc.mintAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.mintAuthorityRevoked ? "Mint Revoked" : "MINT ACTIVE") + '</span> ' +
+          '<span class="badge ' + (oc.freezeAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.freezeAuthorityRevoked ? "Freeze Revoked" : "FREEZE ACTIVE") + '</span>' +
+          "<br/><span class='sub'>Non-LP Top-10: <b>" + fmtPct(oc.nonLpTop10OwnersPct) + "</b>" +
+          (oc.lpVaultProofs?.length ? " (" + oc.lpVaultProofs.length + " LP excl.)" : "") + "</span>"
+        : "<span class='badge UNKNOWN'>RPC Unverified</span>";
       return "<tr>" +
         "<td><b>" + esc(item.symbol) + "</b><br/><span class='mono sub'>" + esc(item.mint.slice(0, 6)) + "..." + esc(item.mint.slice(-4)) + "</span></td>" +
         "<td>" + fmtUsd(item.priceUsd) + "<br/><span class='sub'>Vol: " + fmtUsd(item.volume24hUsd) + "</span></td>" +
         "<td>" + fmtUsd(item.reserveUsd) + "<br/><span class='sub'>Max safe: " + fmtUsd(item.maxSafeTradeUsd) + "</span></td>" +
         "<td>" + authTxt + "</td>" +
-        "<td><b>" + item.score + "/100</b> (" + esc(item.grade) + ")</td>" +
+        "<td><b>" + item.score + "/100</b> (" + esc(item.grade) + ")<br/><span class='badge " + esc(item.verdict) + "'>" + esc(item.verdict) + "</span></td>" +
         "<td><span class='badge " + esc(item.decision) + "'>" + esc(item.decision) + "</span><br/><span class='sub'>" + esc(item.reasons[0]) + "</span></td>" +
         "<td><button class='chip' data-jump-mint='" + esc(item.mint) + "'>Inspect &amp; Blink</button></td>" +
         "</tr>";
@@ -388,7 +408,8 @@ async function runAudit() {
   const tradeUsd = Number($("audit-trade-usd").value || 2500);
   if (!mint) return;
   $("btn-audit").disabled = true;
-  $("audit-output").innerHTML = '<div class="stat">Auditing SPL mint via CoinGecko On-Chain + Solana RPC...</div>';
+  $("audit-output").innerHTML = '<div class="stat">Auditing SPL mint via CoinGecko Analyst+ On-Chain + Solana Mainnet RPC...</div>';
+  $("lp-proof-output").innerHTML = "";
   $("blink-output").innerHTML = "";
   try {
     const [aRes, sRes] = await Promise.all([
@@ -399,40 +420,55 @@ async function runAudit() {
     const sim = await sRes.json();
     if (a.error) throw new Error(a.error);
     const g = sim.guardrail || {};
+    const hc = a.holdersChart7d;
+    const cgTh = a.coingeckoTopHolders;
+    const holderChartTxt = hc?.status === "AVAILABLE"
+      ? (hc.latestCount?.toLocaleString("en-US") + " holders (" + (hc.deltaPct >= 0 ? "+" : "") + hc.deltaPct + "% 7d)")
+      : "Unavailable (" + esc(hc?.reason || "n/a") + ")";
+    const cgThTxt = cgTh?.status === "AVAILABLE" && cgTh.top10Pct != null
+      ? (cgTh.top10Pct + "% across " + cgTh.holdersCount + " CG rows")
+      : "Unavailable";
+
+    $("token-intel-banner").innerHTML =
+      '<div class="stat" style="padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
+        '<div><span class="badge ' + (a.token.gtScore != null ? "PASS" : "INFO") + '">CoinGecko GT Score: ' + (a.token.gtScore != null ? Number(a.token.gtScore).toFixed(1) + '/100' : 'Unavailable') + '</span> &nbsp;<b>' + esc(a.token.name) + '</b> ' +
+        (a.token.coingeckoCoinId ? '(<code class="mono">' + esc(a.token.coingeckoCoinId) + '</code>)' : '') +
+        ' · 7D Holders: <b>' + holderChartTxt + '</b> · CG Top-10: <b>' + esc(cgThTxt) + '</b></div>' +
+        '<div class="mono sub">Evidence SHA-256: ' + esc(a.evidenceBundle?.evidenceSha256 || "—") + '</div>' +
+      '</div>';
+
+    const guardClass = g.recommendedAction === "EXECUTE" ? "PASS" : g.recommendedAction === "SPLIT_ORDERS" ? "WATCH" : g.recommendedAction === "REQUIRE_MANUAL_REVIEW" ? "UNKNOWN" : "REJECT";
+
     $("audit-output").innerHTML =
       '<div class="stat">' +
-        '<div class="k">Token &amp; Grounded Risk Verdict</div>' +
-        '<div class="v">' + esc(a.token.name) + ' (' + esc(a.token.symbol) + ') · <span class="badge ' + esc(a.risk.verdict) + '">' + a.risk.score + '/100 ' + esc(a.risk.verdict) + '</span></div>' +
-        '<div class="sub" style="margin-top:6px">Price: <b>' + fmtUsd(a.token.priceUsd) + '</b> · Total Liquidity: <b>' + fmtUsd(a.token.totalReserveUsd) + '</b> · 24h Vol: <b>' + fmtUsd(a.token.volume24hUsd) + '</b></div>' +
-        '<div class="sub">Solana Slot #' + esc(a.onchain?.slot ?? "n/a") + ' · Standard: ' + esc(a.onchain?.tokenStandard ?? "n/a") + ' · Top-10 Holders: <b>' + esc(a.onchain?.top10HoldersPct ?? "n/a") + '%</b></div>' +
+        '<div class="k">Token &amp; Fail-Closed Risk Verdict</div>' +
+        '<div class="v">' + esc(a.token.name) + ' (' + esc(a.token.symbol) + ') · <span class="badge ' + esc(a.risk.verdict) + '">' + a.risk.score + '/100 ' + esc(a.risk.verdict) + ' (' + esc(a.risk.grade) + ')</span></div>' +
+        '<div class="sub" style="margin-top:6px">Price: <b>' + fmtUsd(a.token.priceUsd) + '</b> · Pool Liquidity: <b>' + fmtUsd(a.primaryPool ? a.primaryPool.reserveUsd : a.token?.totalReserveUsd) + '</b> · 24h Vol: <b>' + fmtUsd(a.token.volume24hUsd) + '</b></div>' +
+        '<div class="sub">Slot #' + esc(a.onchain?.slot ?? "n/a") + ' · Standard: ' + esc(a.onchain?.tokenStandard ?? "n/a") + ' · Holder Check: <b>' + esc(a.onchain?.holderCheckStatus || "UNAVAILABLE") + '</b></div>' +
+        '<div class="sub">Non-LP Top-10 Owners: <b>' + fmtPct(a.onchain?.nonLpTop10OwnersPct) + '</b> · Owner-Grouped Top-10: <b>' + fmtPct(a.onchain?.ownerGroupedTop10Pct) + '</b> · Raw Top-10 Accts: <b>' + fmtPct(a.onchain?.rawTop10AccountsPct) + '</b> · Verified LP Excluded: <b>' + fmtPct(a.onchain?.lpVaultSupplyPct) + '</b></div>' +
         '<div style="margin-top:10px">' + (a.risk.findings || []).map((f) => '<div style="margin:6px 0"><span class="badge ' + esc(f.severity) + '">' + esc(f.severity) + '</span> ' + esc(f.detail) + '</div>').join("") + '</div>' +
       '</div>' +
       '<div class="stat">' +
         '<div class="k">Autonomous Execution Guardrail ($' + tradeUsd.toLocaleString() + ' Swap)</div>' +
-        '<div class="v"><span class="badge ' + (g.recommendedAction === "EXECUTE" ? "PASS" : g.recommendedAction === "SPLIT_ORDERS" ? "WATCH" : "REJECT") + '">' + esc(g.recommendedAction) + '</span></div>' +
+        '<div class="v"><span class="badge ' + guardClass + '">' + esc(g.recommendedAction) + '</span></div>' +
         '<div class="sub" style="margin-top:8px">' + esc(g.rationale) + '</div>' +
-        '<div class="sub" style="margin-top:8px">Est. AMM Price Impact: <b>' + esc(g.estimatedPriceImpactPct) + '%</b> · Suggested Chunks: <b>' + esc(g.suggestedChunks) + ' × ' + fmtUsd(g.suggestedChunkUsd) + '</b></div>' +
-        '<div style="margin-top:14px;padding-top:10px;border-top:1px solid #1e293b">' +
-          '<div class="k">Executable Solana Action / Blink</div>' +
+        '<div class="sub" style="margin-top:8px">Est. AMM Price Impact: <b>' + (g.estimatedPriceImpactPct != null ? esc(g.estimatedPriceImpactPct) + '%' : 'Unavailable') + '</b> · Suggested Chunks: <b>' + esc(g.suggestedChunks) + ' x ' + fmtUsd(g.suggestedChunkUsd) + '</b></div>' +
+        '<div style="margin-top:14px;padding-top:10px;border-top:1px solid #dce4ef">' +
+          '<div class="k">Executable Solana Mainnet Action / Blink</div>' +
           '<div class="mono sub" style="margin-top:4px;word-break:break-all">' + esc(a.solanaBlink?.actionUrl) + '</div>' +
           '<div style="margin-top:8px"><a href="' + esc(a.solanaBlink?.dialToPreview) + '" target="_blank" rel="noopener">Open in Dialect Blink Inspector →</a></div>' +
         '</div>' +
       '</div>';
+
+    const vaults = a.onchain?.lpVaultProofs || [];
+    $("lp-proof-output").innerHTML = vaults.length
+      ? '<div class="stat"><div class="k">Cryptographically Verified On-Chain DEX LP Vaults Excluded (' + vaults.length + ')</div>' +
+        '<table style="margin-top:8px"><thead><tr><th>DEX Label</th><th>Vault Owner</th><th>On-Chain Program ID</th><th>Verification Method</th><th>% Supply</th></tr></thead><tbody>' +
+        vaults.map((v) => '<tr><td><b>' + esc(v.dexLabel) + '</b></td><td class="mono">' + esc(v.owner) + '</td><td class="mono">' + esc(v.dexProgram) + '</td><td>' + esc(v.verificationMethod) + '</td><td><b>' + fmtPct(v.pctOfSupply) + '</b></td></tr>').join("") +
+        '</tbody></table></div>'
+      : '<div class="stat"><div class="k">Verified On-Chain DEX LP Vaults in Top-20 Accounts</div><div class="sub">No DEX program-owned LP vaults detected among the top 20 token accounts for this mint.</div></div>';
+
     window.__LAST_AUDIT__ = { audit: a, guardrail: g };
-    fetch("/api/token-intel?mint=" + encodeURIComponent(mint))
-      .then((x) => x.json())
-      .then((ti) => {
-        if (!ti || ti.error) { $("token-intel-banner").innerHTML = ""; return; }
-        const socials = [
-          ti.websites?.[0] ? '<a href="' + esc(ti.websites[0]) + '" target="_blank" rel="noopener">Website ↗</a>' : "",
-          ti.twitterHandle ? '<a href="https://x.com/' + esc(ti.twitterHandle) + '" target="_blank" rel="noopener">@' + esc(ti.twitterHandle) + '</a>' : "",
-        ].filter(Boolean).join(" · ");
-        $("token-intel-banner").innerHTML =
-          '<div class="stat" style="padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
-            '<div><span class="badge PASS">CoinGecko GT Score: ' + (ti.gtScore != null ? ti.gtScore.toFixed(1) + '/100' : 'Verified') + '</span> &nbsp;<b>' + esc(ti.name || a.token.name) + '</b> ' + (ti.coingeckoCoinId ? '(<code class="mono">' + esc(ti.coingeckoCoinId) + '</code>)' : '') + '</div>' +
-            '<div>' + (socials || "Powered by CoinGecko API") + '</div>' +
-          '</div>';
-      }).catch(() => {});
   } catch (e) {
     $("audit-output").innerHTML = '<div class="stat down">Audit Error: ' + esc(e.message) + '</div>';
   } finally {
@@ -443,7 +479,7 @@ async function runAudit() {
 async function runBlinkSim() {
   const mint = $("audit-mint").value.trim();
   $("btn-blink-sim").disabled = true;
-  $("blink-output").innerHTML = '<pre>Building SPL Memo v2 Blink TX and simulating on live Solana Devnet RPC...</pre>';
+  $("blink-output").innerHTML = '<pre>Building SPL Memo v2 Blink TX and simulating on live Solana Mainnet RPC...</pre>';
   try {
     const r = await fetch("/api/actions/simulate?mint=" + encodeURIComponent(mint));
     const d = await r.json();
@@ -459,7 +495,7 @@ async function runWallet() {
   const addr = $("wallet-addr").value.trim();
   if (!addr) return;
   $("btn-wallet").disabled = true;
-  $("wallet-output").innerHTML = '<div class="sub">Scanning Solana RPC token accounts &amp; CoinGecko batch prices...</div>';
+  $("wallet-output").innerHTML = '<div class="sub">Scanning Solana Mainnet RPC SPL &amp; Token-2022 accounts + CoinGecko batch prices...</div>';
   try {
     const r = await fetch("/api/wallet/" + encodeURIComponent(addr));
     const d = await r.json();
@@ -467,11 +503,11 @@ async function runWallet() {
     $("wallet-stats").innerHTML =
       '<div class="stat"><div class="k">Total Valued Portfolio</div><div class="v">' + fmtUsd(d.totalPortfolioUsd) + '</div></div>' +
       '<div class="stat"><div class="k">SOL Balance</div><div class="v">' + d.solBalance + ' SOL</div></div>' +
-      '<div class="stat"><div class="k">SPL Tokens Found</div><div class="v">' + d.tokenCount + '</div></div>' +
-      '<div class="stat"><div class="k">Unpriced Long-Tail</div><div class="v" style="color:#fbbf24">' + d.unpricedLongTailCount + '</div></div>';
-    $("wallet-output").innerHTML = '<table><thead><tr><th>SPL Mint</th><th>Balance</th><th>CoinGecko Price</th><th>Value (USD)</th><th>Inspect</th></tr></thead><tbody>' +
+      '<div class="stat"><div class="k">SPL + Token-2022 Found</div><div class="v">' + d.tokenCount + '</div></div>' +
+      '<div class="stat"><div class="k">Unpriced Long-Tail</div><div class="v" style="color:#d97706">' + d.unpricedLongTailCount + '</div></div>';
+    $("wallet-output").innerHTML = '<table><thead><tr><th>SPL Mint</th><th>Standard</th><th>Balance</th><th>CoinGecko Price</th><th>Value (USD)</th><th>Inspect</th></tr></thead><tbody>' +
       (d.holdings || []).slice(0, 15).map((h) =>
-        '<tr><td class="mono">' + esc(h.mint) + '</td><td>' + h.uiAmount.toLocaleString() + '</td><td>' + (h.pricedByCoinGecko ? fmtUsd(h.priceUsd) : '<span class="badge WATCH">Unpriced Long-Tail</span>') +
+        '<tr><td class="mono">' + esc(h.mint) + '</td><td>' + esc(h.tokenStandard || "SPL Token") + '</td><td>' + h.uiAmount.toLocaleString() + '</td><td>' + (h.pricedByCoinGecko ? fmtUsd(h.priceUsd) : '<span class="badge WATCH">Unpriced Long-Tail</span>') +
         '</td><td>' + fmtUsd(h.valueUsd) + '</td><td><button class="chip" data-jump-mint="' + esc(h.mint) + '">Audit Mint</button></td></tr>'
       ).join("") + '</tbody></table>';
   } catch (e) {
@@ -521,8 +557,9 @@ $("btn-batch-bluechips").addEventListener("click", async () => {
     const rows = d.results || [];
     $("triage-stats").innerHTML =
       '<div class="stat"><div class="k">Batch Audited</div><div class="v">' + rows.length + '</div></div>' +
-      '<div class="stat"><div class="k">SAFE / PASS</div><div class="v up">' + rows.filter((x) => x.verdict === "SAFE").length + '</div></div>' +
+      '<div class="stat"><div class="k">SAFE</div><div class="v up">' + rows.filter((x) => x.verdict === "SAFE").length + '</div></div>' +
       '<div class="stat"><div class="k">CAUTION</div><div class="v" style="color:#d97706">' + rows.filter((x) => x.verdict === "CAUTION").length + '</div></div>' +
+      '<div class="stat"><div class="k">UNKNOWN</div><div class="v" style="color:#5b21b6">' + rows.filter((x) => x.verdict === "UNKNOWN").length + '</div></div>' +
       '<div class="stat"><div class="k">DANGER</div><div class="v down">' + rows.filter((x) => x.verdict === "DANGER").length + '</div></div>';
     $("triage-body").innerHTML = rows.map((x) =>
       x.error
@@ -530,7 +567,8 @@ $("btn-batch-bluechips").addEventListener("click", async () => {
         : '<tr><td><b>' + esc(x.symbol) + '</b><br/><span class="mono sub">' + esc(x.mint.slice(0, 6)) + '...' + esc(x.mint.slice(-4)) + '</span></td>' +
           '<td>' + fmtUsd(x.priceUsd) + '<br/><span class="sub">' + esc(x.name) + '</span></td>' +
           '<td>' + fmtUsd(x.reserveUsd) + '</td>' +
-          '<td><span class="badge ' + (x.mintRevoked ? "PASS" : "REJECT") + '">' + (x.mintRevoked ? "Mint Revoked ✓" : "MINT ACTIVE ✕") + '</span> <span class="badge ' + (x.freezeRevoked ? "PASS" : "REJECT") + '">' + (x.freezeRevoked ? "Freeze Revoked ✓" : "FREEZE ACTIVE ✕") + '</span></td>' +
+          '<td><span class="badge ' + (x.mintRevoked === true ? "PASS" : x.mintRevoked === false ? "REJECT" : "UNKNOWN") + '">' + (x.mintRevoked === true ? "Mint Revoked" : x.mintRevoked === false ? "MINT ACTIVE" : "Mint ?") + '</span> ' +
+          '<span class="badge ' + (x.freezeRevoked === true ? "PASS" : x.freezeRevoked === false ? "REJECT" : "UNKNOWN") + '">' + (x.freezeRevoked === true ? "Freeze Revoked" : x.freezeRevoked === false ? "FREEZE ACTIVE" : "Freeze ?") + '</span><br/><span class="sub">Non-LP Top-10: <b>' + fmtPct(x.nonLpTop10OwnersPct) + '</b></span></td>' +
           '<td><b>' + x.score + '/100</b> (' + esc(x.grade) + ')</td>' +
           '<td><span class="badge ' + esc(x.verdict) + '">' + esc(x.verdict) + '</span></td>' +
           '<td><button class="chip" data-jump-mint="' + esc(x.mint) + '">Inspect &amp; Blink</button></td></tr>'
@@ -543,18 +581,18 @@ $("btn-export-triage-csv").addEventListener("click", () => {
   const data = window.__LAST_TRIAGE__;
   const rows = data?.triage?.decisions || data?.results || [];
   if (!rows.length) { alert("Run a scan first!"); return; }
-  const lines = ["symbol,mint,priceUsd,reserveUsd,score,grade,decision"];
-  for (const r of rows) lines.push([r.symbol, r.mint, r.priceUsd, r.reserveUsd, r.score, r.grade, r.decision || r.verdict].join(","));
+  const lines = ["symbol,mint,priceUsd,reserveUsd,nonLpTop10OwnersPct,score,grade,decision,evidenceSha256"];
+  for (const r of rows) lines.push([r.symbol, r.mint, r.priceUsd ?? "", r.reserveUsd ?? "", r.nonLpTop10OwnersPct ?? "", r.score, r.grade, r.decision || r.verdict, r.evidenceSha256 || ""].join(","));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\\n")], { type: "text/csv" }));
-  a.download = "soltail-v6-security-audit.csv";
+  a.download = "soltail-v6.1-security-audit.csv";
   a.click();
 });
 $("btn-export-triage-json").addEventListener("click", () => {
   if (!window.__LAST_TRIAGE__) { alert("Run a scan first!"); return; }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(window.__LAST_TRIAGE__, null, 2)], { type: "application/json" }));
-  a.download = "soltail-v6-security-audit.json";
+  a.download = "soltail-v6.1-security-audit.json";
   a.click();
 });
 $("btn-audit").addEventListener("click", runAudit);
@@ -563,7 +601,7 @@ $("btn-export-audit").addEventListener("click", () => {
   const blob = new Blob([JSON.stringify(window.__LAST_AUDIT__, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "soltail-audit-" + ($("audit-mint").value.trim().slice(0, 8) || "token") + ".json";
+  a.download = "soltail-evidence-" + ($("audit-mint").value.trim().slice(0, 8) || "token") + ".json";
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -599,7 +637,6 @@ if (initTab === "audit") {
   runWallet();
 } else if (initTab === "mcp") {
   document.querySelector('.tab[data-tab="mcp"]').click();
-  $("mcp-preset").value = "audit";
   runMcp();
 } else {
   runTriage();

@@ -1,16 +1,33 @@
 /**
- * SolTail Guardian — Cloudflare Worker Entrypoint.
- * Exposes REST API, Interactive Dashboard, Remote MCP Server (/mcp),
- * and Spec-Compliant Solana Actions / Blinks (/actions.json + /api/actions/guard).
+ * SolTail Guardian v6.1 — Cloudflare Worker Entrypoint.
+ * Exposes Fail-Closed REST API, Interactive Dashboard, Remote MCP Server (/mcp),
+ * and Solana Mainnet Actions / Blinks v2.1.3 (/actions.json + /api/actions/guard).
  */
 
-import { COINGECKO_ATTRIBUTION, getSolanaBenchmarks, getTokenOnchainInfo } from "./coingecko.mjs";
-import { buildVerifiedDevnetAttestationTx, isValidSolanaAddress } from "./solana.mjs";
-import { simulateSwapGuardrail, runAutonomousPolicyTriage } from "./risk-engine.mjs";
+import {
+  COINGECKO_ATTRIBUTION,
+  UpstreamError,
+  getSolanaBenchmarks,
+  getTokenOnchainInfo,
+  parseObservedNumber,
+} from "./coingecko.mjs";
+import {
+  SOLANA_MAINNET_CAIP2,
+  buildVerifiedMainnetAttestationTx,
+  isValidSolanaAddress,
+} from "./solana.mjs";
+import {
+  OWNERSHIP_DISCLOSURE,
+  resolveReserveUsd,
+  runAutonomousPolicyTriage,
+  simulateSwapGuardrail,
+} from "./risk-engine.mjs";
 import {
   MCP_PROTOCOL_VERSION,
   MCP_TOOLS,
+  SERVICE_VERSION,
   executeScan,
+  executeSwapAudit,
   executeTokenAudit,
   executeWalletExposure,
   handleMcpJsonRpc,
@@ -22,7 +39,7 @@ const SOLANA_ACTIONS_HEADERS = {
   "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, Content-Encoding, Accept-Encoding, X-Accept-Action-Version, X-Accept-Blockchain-Ids",
   "X-Action-Version": "2.1.3",
-  "X-Blockchain-Ids": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", // Solana Devnet CAIP-2
+  "X-Blockchain-Ids": SOLANA_MAINNET_CAIP2,
 };
 
 const CORS_HEADERS = {
@@ -42,15 +59,63 @@ function jsonRes(data, status = 200, extraHeaders = {}) {
   });
 }
 
+function errorResponse(err, extraHeaders = {}) {
+  const status = err instanceof UpstreamError && Number.isInteger(err.status) ? err.status : 500;
+  const headers = { ...extraHeaders };
+  if (err?.retryAfter != null) headers["Retry-After"] = String(err.retryAfter);
+  return jsonRes(
+    {
+      error: String(err?.message || err),
+      code: err?.code || "INTERNAL_ERROR",
+      ...(err?.retryAfter != null ? { retryAfter: err.retryAfter } : {}),
+      ...err?.details,
+    },
+    status,
+    headers
+  );
+}
+
+function parseIntParam(raw, fallback, min, max, name) {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const n = parseObservedNumber(raw);
+  if (n === null || !Number.isInteger(n) || n < min || n > max) {
+    throw new UpstreamError(`Invalid ${name}: expected integer in [${min}, ${max}]`, { status: 400, code: "INVALID_PARAM" });
+  }
+  return n;
+}
+
+function parseFloatParam(raw, fallback, min, max, name, { strictMin = false } = {}) {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const n = parseObservedNumber(raw);
+  const badMin = strictMin ? n <= min : n < min;
+  if (n === null || badMin || n > max) {
+    throw new UpstreamError(`Invalid ${name}: expected number in ${strictMin ? "(" : "["}${min}, ${max}]`, { status: 400, code: "INVALID_PARAM" });
+  }
+  return n;
+}
+
+function parseModeParam(raw) {
+  if (raw === null || raw === undefined || raw === "") return "trending";
+  if (raw === "trending" || raw === "new") return raw;
+  throw new UpstreamError("Invalid mode: expected 'trending' or 'new'", { status: 400, code: "INVALID_PARAM" });
+}
+
 const DEFAULT_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
-// Well-known Solana System Program / Devnet fee-payer sample for read-only simulation previews
+// Read-only Mainnet sample fee-payer for simulation previews (zero funds moved)
 const SIM_SAMPLE_ACCOUNT = "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg";
 
+function buildGuardMemoText(audit) {
+  const liqStr = resolveReserveUsd(audit.primaryPool);
+  const liqTag = liqStr !== null && liqStr !== undefined ? Math.round(liqStr) : "unverified";
+  const symbol = String(audit.token.symbol || "UNKNOWN").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 24);
+  return `SOLTAIL_GUARD_V2|mint=${audit.token.mint}|sym=${symbol}|score=${audit.risk.score}|verdict=${audit.risk.verdict}|liqUsd=${liqTag}|sha256=${audit.evidenceBundle.evidenceSha256}`;
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env = {}) {
     const url = new URL(request.url);
     const origin = url.origin;
-    const path = url.pathname;
+    const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: SOLANA_ACTIONS_HEADERS });
@@ -64,46 +129,72 @@ export default {
         });
       }
 
-      if (path === "/health") {
+      if (path === "/health" && request.method === "GET") {
         return jsonRes({
           ok: true,
           service: "soltail-guardian",
-          version: "6.0.0",
+          version: SERVICE_VERSION,
+          failClosed: true,
+          buildCommit: env.BUILD_COMMIT || "dev",
+          solanaNetwork: "mainnet-beta",
+          caip2: SOLANA_MAINNET_CAIP2,
+          rpcProvider: env.HELIUS_MAINNET_RPC ? "helius-mainnet" : "public-mainnet-rpc",
           mcpProtocol: MCP_PROTOCOL_VERSION,
           toolsCount: MCP_TOOLS.length,
           coingeckoTier: env.COINGECKO_API_KEY ? (env.COINGECKO_API_TIER || "pro") : "public-fallback",
+          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
           attribution: COINGECKO_ATTRIBUTION,
-          features: ["autonomous-triage", "coingecko-gt-token-intel", "batch-multi-mint-rugcheck", "spl-authority-top10-audit", "csv-json-audit-export", "phantom-wallet-connect", "mcp-5-tools", "solana-blinks-v2.1.3"],
+          features: [
+            "fail-closed-unknown-verdict",
+            "owner-grouped-bigint-concentration",
+            "onchain-dex-lp-vault-verification",
+            "coingecko-analyst-top-holders-and-chart",
+            "hashed-mcp-evidence-bundles",
+            "solana-mainnet-blinks-v2.1.3",
+          ],
           ts: new Date().toISOString(),
         });
       }
 
       if (path === "/api/batch-audit" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const mints = (Array.isArray(body?.mints) ? body.mints : [])
-          .map((m) => String(m || "").trim())
-          .filter((m) => isValidSolanaAddress(m))
-          .slice(0, 6);
-        if (!mints.length) return jsonRes({ error: "Provide 1-6 valid Solana SPL mint addresses in `mints` array." }, 400);
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.mints)) {
+          return jsonRes({ error: "Expected JSON object with `mints` array (1-6 valid Solana SPL mint addresses)." }, 400);
+        }
+        const rawMints = body.mints.map((m) => String(m || "").trim()).filter(Boolean);
+        if (rawMints.length === 0 || rawMints.length > 6 || !rawMints.every((m) => isValidSolanaAddress(m))) {
+          return jsonRes({ error: "Provide 1-6 valid Solana SPL mint addresses in `mints` array." }, 400);
+        }
         const results = await Promise.all(
-          mints.map((mint) =>
+          rawMints.map((mint) =>
             executeTokenAudit(mint, env, origin)
               .then((a) => ({
                 mint,
                 symbol: a.token.symbol,
                 name: a.token.name,
                 priceUsd: a.token.priceUsd,
-                reserveUsd: a.token.totalReserveUsd,
+                reserveUsd: resolveReserveUsd(a.primaryPool),
                 score: a.risk.score,
                 grade: a.risk.grade,
                 verdict: a.risk.verdict,
-                mintRevoked: a.onchain?.mintAuthorityRevoked,
-                freezeRevoked: a.onchain?.freezeAuthorityRevoked,
+                failClosed: a.risk.failClosed,
+                mintRevoked: a.onchain?.found ? a.onchain.mintAuthorityRevoked : null,
+                freezeRevoked: a.onchain?.found ? a.onchain.freezeAuthorityRevoked : null,
+                holderCheckStatus: a.onchain?.holderCheckStatus || "UNAVAILABLE",
+                nonLpTop10OwnersPct: a.onchain?.nonLpTop10OwnersPct ?? null,
+                lpVaultsExcludedCount: a.onchain?.lpVaultProofs?.length ?? 0,
+                evidenceSha256: a.evidenceBundle?.evidenceSha256 || null,
+                evidenceBundle: a.evidenceBundle,
               }))
-              .catch((e) => ({ mint, error: String(e?.message || e) }))
+              .catch((e) => ({ mint, error: String(e?.message || e), ...e?.details }))
           )
         );
-        return jsonRes({ count: results.length, attribution: COINGECKO_ATTRIBUTION, results });
+        return jsonRes({
+          count: results.length,
+          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
+          attribution: COINGECKO_ATTRIBUTION,
+          results,
+        });
       }
 
       if (path === "/api/token-intel" && request.method === "GET") {
@@ -133,26 +224,33 @@ export default {
         return new Response(svg, { headers: { "Content-Type": "image/svg+xml", ...SOLANA_ACTIONS_HEADERS } });
       }
 
-      // 3. Spec-Compliant Solana Action / Blink: GET metadata + POST unsigned Devnet SPL Memo attestation TX
+      // 3. Spec-Compliant Solana Mainnet Action / Blink: GET metadata + POST unsigned SPL Memo v2 TX
       if (path === "/api/actions/guard") {
-        const mint = url.searchParams.get("mint") || DEFAULT_MINT;
+        const mint = (url.searchParams.get("mint") || DEFAULT_MINT).trim();
         if (!isValidSolanaAddress(mint)) {
           return jsonRes({ message: "Invalid Solana SPL mint address" }, 400, SOLANA_ACTIONS_HEADERS);
         }
         const audit = await executeTokenAudit(mint, env, origin);
 
         if (request.method === "GET") {
+          const reserveVal = resolveReserveUsd(audit.primaryPool);
+          const liqLabel = reserveVal !== null && reserveVal !== undefined ? `$${Math.round(reserveVal).toLocaleString("en-US")}` : "Unavailable";
+          const safeSwapLabel = audit.risk.maxSafeTradeUsd !== null ? `$${audit.risk.maxSafeTradeUsd}` : "Unavailable";
+          const top10Label = audit.onchain?.nonLpTop10OwnersPct != null
+            ? `${audit.onchain.nonLpTop10OwnersPct}%${audit.onchain.nonLpTop10OwnersPctIsLowerBound ? " (sampled lower bound)" : ""}`
+            : "Unverified";
           return jsonRes(
             {
               type: "action",
               icon: `${origin}/icon.svg`,
               title: `SolTail Guard: ${audit.token.symbol} — ${audit.risk.score}/100 (${audit.risk.verdict})`,
-              description: `Grounded CoinGecko + Solana RPC Audit for ${audit.token.name} (${mint.slice(0, 6)}...${mint.slice(-4)}). Liquidity: $${Math.round(audit.token.totalReserveUsd).toLocaleString("en-US")} | Max Safe Swap: $${audit.risk.maxSafeTradeUsd} | Mint Revoked: ${audit.onchain?.mintAuthorityRevoked ? "Yes" : "No"} | Freeze Revoked: ${audit.onchain?.freezeAuthorityRevoked ? "Yes" : "No"}. Sign a zero-value Solana Devnet Memo to record this audit hash on-chain. Data provided by CoinGecko.`,
-              label: `Attest ${audit.token.symbol} Risk Score (${audit.risk.score}/100)`,
+              description: `Fail-closed Solana Mainnet RPC + CoinGecko Audit for ${audit.token.name} (${mint.slice(0, 6)}...${mint.slice(-4)}). Liquidity: ${liqLabel} | Non-LP Top-10: ${top10Label} | Max Safe Swap: ${safeSwapLabel} | Mint Revoked: ${audit.onchain?.found ? (audit.onchain.mintAuthorityRevoked ? "Yes" : "No") : "Unverified"} | Freeze Revoked: ${audit.onchain?.found ? (audit.onchain.freezeAuthorityRevoked ? "Yes" : "No") : "Unverified"}. Returns an unsigned Solana Mainnet SPL Memo v2 transaction (zero funds transferred). ${OWNERSHIP_DISCLOSURE} Data provided by CoinGecko.`,
+              label: `Attest ${audit.token.symbol} Audit (${audit.risk.verdict})`,
               links: {
                 actions: [
                   {
-                    label: `Record On-Chain Audit Memo (${audit.risk.grade})`,
+                    type: "transaction",
+                    label: `Build Mainnet Audit Memo (${audit.risk.grade})`,
                     href: `${origin}/api/actions/guard?mint=${encodeURIComponent(mint)}`,
                   },
                 ],
@@ -164,13 +262,16 @@ export default {
         }
 
         if (request.method === "POST") {
-          const body = await request.json().catch(() => ({}));
-          const account = String(body?.account || "").trim();
+          const body = await request.json().catch(() => null);
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return jsonRes({ message: "Expected JSON body with Solana signer 'account'" }, 400, SOLANA_ACTIONS_HEADERS);
+          }
+          const account = String(body.account || "").trim();
           if (!isValidSolanaAddress(account)) {
             return jsonRes({ message: "Missing or invalid Solana signer 'account' in POST body" }, 400, SOLANA_ACTIONS_HEADERS);
           }
-          const memoText = `SOLTAIL_GUARD_V1|mint=${mint}|sym=${audit.token.symbol}|score=${audit.risk.score}|verdict=${audit.risk.verdict}|liqUsd=${Math.round(audit.token.totalReserveUsd)}|src=CoinGecko|ts=${audit.checkedAt}`;
-          const built = await buildVerifiedDevnetAttestationTx({
+          const memoText = buildGuardMemoText(audit);
+          const built = await buildVerifiedMainnetAttestationTx({
             feePayerBase58: account,
             memoText,
             simulate: false,
@@ -179,7 +280,10 @@ export default {
           return jsonRes(
             {
               transaction: built.transactionBase64,
-              message: `Attest ${audit.token.symbol} (${audit.risk.score}/100 ${audit.risk.verdict}) on Solana Devnet via SPL Memo v2. Zero funds transferred.`,
+              memoText: built.memoText,
+              evidenceSha256: audit.evidenceBundle.evidenceSha256,
+              network: built.network,
+              message: `Unsigned Solana Mainnet transaction built for ${audit.token.symbol} (${audit.risk.score}/100 ${audit.risk.verdict}). Sign and submit in your wallet to attest this SHA-256 evidence digest via SPL Memo v2. Zero funds transferred.`,
             },
             200,
             SOLANA_ACTIONS_HEADERS
@@ -187,26 +291,47 @@ export default {
         }
       }
 
-      // Live Devnet simulation verifier for judges (proves our pure-JS Blink TX executes cleanly on Solana Devnet!)
+      // Live Solana Mainnet simulation verifier (proves pure-JS Blink TX executes cleanly on Mainnet!)
       if (path === "/api/actions/simulate" && request.method === "GET") {
-        const mint = url.searchParams.get("mint") || DEFAULT_MINT;
-        const account = url.searchParams.get("account") || SIM_SAMPLE_ACCOUNT;
+        const mint = (url.searchParams.get("mint") || DEFAULT_MINT).trim();
+        const account = (url.searchParams.get("account") || SIM_SAMPLE_ACCOUNT).trim();
+        if (!isValidSolanaAddress(mint)) {
+          return jsonRes({ error: "Invalid Solana SPL mint address" }, 400);
+        }
+        if (!isValidSolanaAddress(account)) {
+          return jsonRes({ error: "Invalid Solana account address" }, 400);
+        }
         const audit = await executeTokenAudit(mint, env, origin);
-        const memoText = `SOLTAIL_GUARD_V1|mint=${mint}|sym=${audit.token.symbol}|score=${audit.risk.score}|verdict=${audit.risk.verdict}|liqUsd=${Math.round(audit.token.totalReserveUsd)}|src=CoinGecko|ts=${audit.checkedAt}`;
-        const built = await buildVerifiedDevnetAttestationTx({
+        const memoText = buildGuardMemoText(audit);
+        const built = await buildVerifiedMainnetAttestationTx({
           feePayerBase58: account,
           memoText,
           simulate: true,
           env,
         });
+        if (!built.simulation || built.simulation.err !== null) {
+          return jsonRes(
+            {
+              ok: false,
+              error: "Solana Mainnet simulation returned an error",
+              simulation: built.simulation,
+            },
+            503
+          );
+        }
         return jsonRes({
-          ok: built.simulation?.err === null,
+          ok: true,
+          network: built.network,
+          caip2: built.caip2,
           mint,
           symbol: audit.token.symbol,
           score: audit.risk.score,
+          grade: audit.risk.grade,
           verdict: audit.risk.verdict,
+          evidenceSha256: audit.evidenceBundle.evidenceSha256,
           blinkActionUrl: `${origin}/api/actions/guard?mint=${encodeURIComponent(mint)}`,
-          devnetTransaction: built,
+          mainnetTransaction: built,
+          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
           attribution: COINGECKO_ATTRIBUTION,
         });
       }
@@ -215,11 +340,13 @@ export default {
       if (path === "/.well-known/mcp/server-card.json") {
         return jsonRes({
           name: "SolTail Guardian MCP Server",
-          version: "1.0.0",
+          version: SERVICE_VERSION,
           protocolVersion: MCP_PROTOCOL_VERSION,
+          failClosed: true,
           endpoint: `${origin}/mcp`,
           transport: "http-jsonrpc",
-          description: "Autonomous Solana long-tail token risk, liquidity, swap guardrail, and wallet exposure intelligence grounded in CoinGecko On-Chain API and live Solana RPC.",
+          description: "Fail-closed Solana long-tail token risk, owner-grouped non-LP holder concentration, swap guardrail, and wallet exposure intelligence grounded in CoinGecko Analyst+ On-Chain API and Solana Mainnet RPC.",
+          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
           tools: MCP_TOOLS,
           attribution: COINGECKO_ATTRIBUTION,
         });
@@ -229,18 +356,26 @@ export default {
         if (request.method === "GET") {
           return jsonRes({
             server: "soltail-guardian-mcp",
+            version: SERVICE_VERSION,
             protocolVersion: MCP_PROTOCOL_VERSION,
+            failClosed: true,
             endpoint: `${origin}/mcp`,
+            ownershipDisclosure: OWNERSHIP_DISCLOSURE,
             tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
             attribution: COINGECKO_ATTRIBUTION,
           });
         }
         if (request.method === "POST") {
           const body = await request.json().catch(() => null);
-          if (!body || typeof body !== "object") {
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
             return jsonRes({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid JSON payload" } }, 400);
           }
           const rpcRes = await handleMcpJsonRpc(body, env, origin);
+          const upstream = rpcRes.result?.structuredContent;
+          if (rpcRes.result?.isError && upstream?.guardrail?.failClosed) {
+            const headers = upstream.retryAfter != null ? { "Retry-After": String(upstream.retryAfter) } : {};
+            return jsonRes(rpcRes, upstream.status, headers);
+          }
           return jsonRes(rpcRes, 200);
         }
       }
@@ -252,19 +387,23 @@ export default {
       }
 
       if (path === "/api/scan" && request.method === "GET") {
-        const mode = url.searchParams.get("mode") === "new" ? "new" : "trending";
-        const limit = Number(url.searchParams.get("limit") || 6);
+        const mode = parseModeParam(url.searchParams.get("mode"));
+        const limit = parseIntParam(url.searchParams.get("limit"), 6, 1, 10, "limit");
         return jsonRes(await executeScan(mode, limit, env));
       }
 
       if (path === "/api/triage" && request.method === "GET") {
-        const mode = url.searchParams.get("mode") === "new" ? "new" : "trending";
-        const limit = Number(url.searchParams.get("limit") || 5);
+        const mode = parseModeParam(url.searchParams.get("mode"));
+        const limit = parseIntParam(url.searchParams.get("limit"), 5, 1, 8, "limit");
+        const minScore = parseFloatParam(url.searchParams.get("minScore"), 65, 0, 100, "minScore");
+        const minLiquidityUsd = parseFloatParam(url.searchParams.get("minLiquidityUsd"), 50000, 0, Infinity, "minLiquidityUsd");
+        const maxTop10Pct = parseFloatParam(url.searchParams.get("maxTop10Pct"), 60, 0, 100, "maxTop10Pct");
+
         const scan = await executeScan(mode, limit, env);
         const triage = runAutonomousPolicyTriage(scan.items, {
-          minScore: Number(url.searchParams.get("minScore") || 65),
-          minLiquidityUsd: Number(url.searchParams.get("minLiquidityUsd") || 50000),
-          maxTop10Pct: Number(url.searchParams.get("maxTop10Pct") || 60),
+          minScore,
+          minLiquidityUsd,
+          maxTop10Pct,
         });
         return jsonRes({
           checkedAt: scan.checkedAt,
@@ -272,6 +411,7 @@ export default {
           mode,
           triage,
           items: scan.items,
+          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
           attribution: COINGECKO_ATTRIBUTION,
         });
       }
@@ -285,26 +425,28 @@ export default {
       }
 
       if (path === "/api/simulate" && request.method === "GET") {
-        const mint = url.searchParams.get("mint") || DEFAULT_MINT;
-        const tradeUsd = Number(url.searchParams.get("tradeUsd") || 1000);
-        const maxSlip = Number(url.searchParams.get("maxSlippagePct") || 2.0);
+        const mint = (url.searchParams.get("mint") || DEFAULT_MINT).trim();
         if (!isValidSolanaAddress(mint)) {
           return jsonRes({ error: "Invalid Solana SPL mint address" }, 400);
         }
-        const audit = await executeTokenAudit(mint, env, origin);
-        const reserveUsd = audit.primaryPool?.reserveUsd ?? audit.token?.totalReserveUsd ?? 0;
+        const tradeUsd = parseFloatParam(url.searchParams.get("tradeUsd"), 1000, 0, 1e10, "tradeUsd", { strictMin: true });
+        const maxSlip = parseFloatParam(url.searchParams.get("maxSlippagePct"), 2.0, 0, 50, "maxSlippagePct", { strictMin: true });
+        const audit = await executeSwapAudit(mint, env, origin);
         const guardrail = simulateSwapGuardrail({
           tradeUsd,
-          reserveUsd,
-          riskScore: audit.risk.score,
+          audit,
           maxAllowedSlippagePct: maxSlip,
         });
         return jsonRes({
           mint,
           symbol: audit.token.symbol,
           riskScore: audit.risk.score,
+          riskGrade: audit.risk.grade,
           verdict: audit.risk.verdict,
+          failClosed: guardrail.failClosed,
           guardrail,
+          evidenceBundle: audit.evidenceBundle,
+          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
           attribution: COINGECKO_ATTRIBUTION,
         });
       }
@@ -317,9 +459,31 @@ export default {
         return jsonRes(await executeWalletExposure(wallet, env));
       }
 
-      return jsonRes({ error: "Not found", endpoints: ["/", "/health", "/mcp", "/actions.json", "/api/benchmarks", "/api/scan", "/api/triage", "/api/audit/:mint", "/api/simulate", "/api/wallet/:address", "/api/actions/guard", "/api/actions/simulate"] }, 404);
+      return jsonRes(
+        {
+          error: "Not found",
+          endpoints: [
+            "/",
+            "/health",
+            "/mcp",
+            "/.well-known/mcp/server-card.json",
+            "/actions.json",
+            "/api/benchmarks",
+            "/api/scan",
+            "/api/triage",
+            "/api/audit/:mint",
+            "/api/batch-audit",
+            "/api/token-intel",
+            "/api/simulate",
+            "/api/wallet/:address",
+            "/api/actions/guard",
+            "/api/actions/simulate",
+          ],
+        },
+        404
+      );
     } catch (err) {
-      return jsonRes({ error: String(err?.message || err) }, 500);
+      return errorResponse(err, path.startsWith("/api/actions/guard") ? SOLANA_ACTIONS_HEADERS : {});
     }
   },
 };

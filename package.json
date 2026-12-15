@@ -1,16 +1,18 @@
 {
   "name": "soltail-guardian",
-  "version": "1.0.0",
-  "description": "Autonomous Solana Long-Tail Token Risk, Liquidity & Execution Intelligence MCP Agent powered by CoinGecko On-Chain API, Solana RPC, and Solana Actions/Blinks.",
+  "version": "6.1.0",
+  "description": "Fail-closed Autonomous Solana Long-Tail Token Risk, Owner-Grouped Non-LP Holder & Execution Guardrail MCP Agent powered by CoinGecko Analyst+ On-Chain API, Solana Mainnet RPC, and Solana Actions/Blinks v2.1.3.",
   "type": "module",
   "bin": {
     "soltail-agent": "./bin/soltail-agent.mjs"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test test/soltail.test.mjs",
+    "test:live": "node --test test/live-guard.test.mjs",
+    "test:all": "node --test test/soltail.test.mjs && node --test test/live-guard.test.mjs",
     "agent": "node bin/soltail-agent.mjs",
     "dev": "npx wrangler dev",
-    "deploy": "npx wrangler deploy"
+    "deploy": "git_status=$(git status --porcelain --untracked-files=all) && (test -z \"$git_status\" || (echo 'Refusing to deploy dirty working tree; commit first.' >&2 && exit 1)) && build_commit=$(git rev-parse --short=7 HEAD) && npx wrangler deploy --var BUILD_COMMIT:\"$build_commit\""
   },
   "keywords": [
     "solana",
@@ -19,6 +21,7 @@
     "ai-agent",
     "blinks",
     "defi",
+    "fail-closed",
     "risk-engine"
   ],
   "license": "MIT"

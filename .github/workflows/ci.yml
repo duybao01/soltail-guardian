@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      expected_build_commit:
+        description: 'Expected commit of the deployed Worker (short or full SHA)'
+        type: string
 
 jobs:
   test:
@@ -15,5 +19,60 @@ jobs:
         with:
           node-version: '24'
       - run: npm test
+      - name: Check Cloudflare Workers Invariants
+        run: "! grep -rnE 'new TextDecoder\\([^)]*,' src/"
+  live:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Verify Live Cloudflare Production Worker, MCP & Actions Manifest
-        run: curl -fsSL https://soltail-guardian.tranduybaocloud2026.workers.dev/health && curl -fsSL https://soltail-guardian.tranduybaocloud2026.workers.dev/actions.json
+        env:
+          EXPECTED_BUILD_COMMIT: ${{ inputs.expected_build_commit || vars.EXPECTED_BUILD_COMMIT }}
+        run: |
+          node -e '
+            const assert = require("node:assert/strict");
+            const { version } = require("./package.json");
+            (async () => {
+              const h = await (await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/health")).json();
+              assert.equal(h.ok, true);
+              assert.equal(h.version, version);
+              assert.notEqual(h.buildCommit, "dev");
+              assert.match(h.buildCommit, /^[0-9a-f]{7,}$/);
+              const expectedCommit = process.env.EXPECTED_BUILD_COMMIT || process.env.GITHUB_SHA || "";
+              assert.ok(expectedCommit && expectedCommit.startsWith(h.buildCommit), "Deployed Worker commit does not match the expected commit");
+              assert.match(expectedCommit, /^[0-9a-f]{7,}$/);
+              assert.equal(h.failClosed, true);
+              assert.equal(h.solanaNetwork, "mainnet-beta");
+              const card = await (await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/.well-known/mcp/server-card.json")).json();
+              assert.equal(card.tools.length, 5);
+              const act = await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/actions.json");
+              assert.equal(act.status, 200);
+              assert.equal(act.headers.get("x-action-version"), "2.1.3");
+              assert.equal(act.headers.get("x-blockchain-ids"), "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp");
+              const mint = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+              const auditResponse = await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/api/audit/" + mint, { redirect: "manual" });
+              assert.equal(auditResponse.status, 200, "Live JUP audit must return HTTP 200");
+              const audit = await auditResponse.json();
+              assert.equal(audit.onchain?.found, true, "Live JUP audit must find the mint on-chain");
+              assert.equal(audit.onchain?.isMintAccount, true, "Live JUP audit must verify the mint account");
+              assert.equal(audit.onchain?.holderCheckStatus, "VERIFIED", "Live JUP audit must verify on-chain holders");
+              assert.equal(audit.holderChartStatus, "AVAILABLE", "Live JUP audit must include the Pro holder chart");
+              assert.ok(Number.isFinite(audit.risk?.score), "Live JUP audit must return a finite risk score");
+              const sim = await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/api/actions/simulate?mint=" + mint);
+              assert.equal(sim.status, 200);
+              const simulation = await sim.json();
+              assert.equal(simulation.ok, true);
+              assert.equal(simulation.mint, mint);
+              assert.equal(simulation.symbol, "JUP");
+              assert.equal(simulation.network, "solana-mainnet-beta");
+              assert.match(simulation.evidenceSha256, /^[0-9a-f]{64}$/);
+              assert.equal(simulation.mainnetTransaction.simulation.err, null);
+              assert.ok(simulation.mainnetTransaction.simulation.logs.some((log) => log.includes(simulation.evidenceSha256)));
+              console.log("LIVE_MAINNET_SIM_OK", simulation.evidenceSha256);
+              console.log("LIVE_CI_OK", h.version, h.buildCommit);
+            })();
+          '
