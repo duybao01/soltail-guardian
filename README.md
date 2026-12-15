@@ -9,6 +9,21 @@
 
 ---
 
+## Live v6.1 Screenshots
+
+Captured directly from the live Cloudflare Worker (`https://soltail-guardian.tranduybaocloud2026.workers.dev`) at `1440x900`.
+
+### 1. Autonomous Fail-Closed Solana Pool Triage Dashboard
+![SolTail Guardian v6.1 — Autonomous Fail-Closed Solana Pool Triage Dashboard](screenshots/v61-01-dashboard.png)
+
+### 2. Deep Mint Audit, CoinGecko GT Intel & Pool Orderflow Forensics
+![SolTail Guardian v6.1 — Deep Mint Audit, CoinGecko GT Intel & Pool Orderflow Forensics](screenshots/v61-02-live-engine.png)
+
+### 3. Live Remote MCP JSON-RPC 2.0 Server Playground
+![SolTail Guardian v6.1 — Live Remote MCP JSON-RPC 2.0 Server Playground](screenshots/v61-03-onchain-proof.png)
+
+---
+
 ## 1. Problem & Solution
 
 Autonomous Solana trading and portfolio agents face two fatal failure modes when evaluating long-tail SPL tokens:
