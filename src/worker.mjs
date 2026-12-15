@@ -29,6 +29,7 @@ import {
   executeScan,
   executeSwapAudit,
   executeTokenAudit,
+  executePoolOrderflowForensics,
   executeWalletExposure,
   handleMcpJsonRpc,
 } from "./mcp.mjs";
@@ -424,6 +425,13 @@ export default {
         return jsonRes(await executeTokenAudit(mint, env, origin));
       }
 
+      if (path.startsWith("/api/forensics/") && request.method === "GET") {
+        const mint = decodeURIComponent(path.slice("/api/forensics/".length)).trim();
+        const poolAddress = url.searchParams.get("pool") || undefined;
+        if (!isValidSolanaAddress(mint) || (poolAddress && !isValidSolanaAddress(poolAddress))) return jsonRes({ error: "Invalid Solana mint or pool address" }, 400);
+        return jsonRes(await executePoolOrderflowForensics({ mint, poolAddress }, env));
+      }
+
       if (path === "/api/simulate" && request.method === "GET") {
         const mint = (url.searchParams.get("mint") || DEFAULT_MINT).trim();
         if (!isValidSolanaAddress(mint)) {
@@ -472,6 +480,7 @@ export default {
             "/api/scan",
             "/api/triage",
             "/api/audit/:mint",
+            "/api/forensics/:mint",
             "/api/batch-audit",
             "/api/token-intel",
             "/api/simulate",

@@ -9,6 +9,41 @@ import { UpstreamError, finiteNonNegative, parseObservedNumber } from "./coingec
 export const OWNERSHIP_DISCLOSURE =
   "All safety scores, grades, verdicts, swap guardrails, and autonomous triage decisions are computed independently by SolTail Guardian, not CoinGecko fields.";
 
+export function analyzePoolOrderflowForensics(tradeResult) {
+  const unavailable = !tradeResult || tradeResult.status !== "AVAILABLE" || !Array.isArray(tradeResult.trades) || tradeResult.trades.length === 0;
+  if (unavailable) return { forensicsStatus: "UNVERIFIED", verdict: "UNVERIFIED", failClosed: true, reason: tradeResult?.reason || "Trade tape is unavailable or empty", findings: [{ severity: "HIGH", code: "ORDERFLOW_UNVERIFIED", detail: tradeResult?.reason || "Trade tape is unavailable or empty" }], ownershipDisclosure: OWNERSHIP_DISCLOSURE };
+  const trades = tradeResult.trades;
+  const byTrader = new Map();
+  let buyCount = 0, sellCount = 0, buyVolumeUsd = 0, sellVolumeUsd = 0;
+  const numericOverflow = () => ({ forensicsStatus: "UNVERIFIED", verdict: "UNVERIFIED", failClosed: true, reason: "Observed trade volume overflowed finite arithmetic", findings: [{ severity: "HIGH", code: "ORDERFLOW_NUMERIC_OVERFLOW", detail: "Observed trade volume totals, trader volumes, or derived percentages exceeded finite numeric arithmetic." }], ownershipDisclosure: OWNERSHIP_DISCLOSURE });
+  for (const trade of trades) {
+    if (!trade || typeof trade.trader !== "string" || !["buy", "sell"].includes(trade.kind) || !Number.isFinite(trade.volumeUsd) || trade.volumeUsd <= 0) continue;
+    const entry = byTrader.get(trade.trader) || { buy: 0, sell: 0, volume: 0 };
+    entry[trade.kind]++; entry.volume += trade.volumeUsd; byTrader.set(trade.trader, entry);
+    if (trade.kind === "buy") { buyCount++; buyVolumeUsd += trade.volumeUsd; } else { sellCount++; sellVolumeUsd += trade.volumeUsd; }
+    if (!Number.isFinite(entry.volume) || !Number.isFinite(buyVolumeUsd) || !Number.isFinite(sellVolumeUsd)) return numericOverflow();
+  }
+  const totalVolumeUsd = buyVolumeUsd + sellVolumeUsd;
+  const ranked = [...byTrader.entries()].sort((a, b) => b[1].volume - a[1].volume || a[0].localeCompare(b[0]));
+  const twoWay = ranked.filter(([, v]) => v.buy > 0 && v.sell > 0);
+  const flipVolume = twoWay.reduce((sum, [, v]) => sum + v.volume, 0);
+  if (![totalVolumeUsd, flipVolume, ...[...byTrader.values()].map((v) => v.volume)].every(Number.isFinite)) return numericOverflow();
+  const tradeCount = buyCount + sellCount;
+  const pct = (n) => totalVolumeUsd ? Number((n / totalVolumeUsd * 100).toFixed(4)) : 0;
+  const metrics = { tradeCount, uniqueTraders: byTrader.size, totalVolumeUsd, buyCount, sellCount, buyVolumeUsd, sellVolumeUsd, buyVolumePct: pct(buyVolumeUsd), topTraderAddress: ranked[0]?.[0] || null, topTraderVolumeSharePct: pct(ranked[0]?.[1].volume || 0), twoWayFlipTradersCount: twoWay.length, flipVolumeSharePct: pct(flipVolume) };
+  if (![metrics.buyVolumePct, metrics.topTraderVolumeSharePct, metrics.flipVolumeSharePct].every(Number.isFinite)) return numericOverflow();
+  const findings = [];
+  if (tradeCount >= 10 && sellCount === 0) findings.push({ severity: "CRITICAL", code: "ONE_SIDED_BUY_TRAP", detail: "Observed sample contains buys only." });
+  if (tradeCount >= 10 && buyCount === 0) findings.push({ severity: "CRITICAL", code: "ONE_SIDED_SELL_PRESSURE", detail: "Observed sample contains sells only." });
+  if (tradeCount >= 10 && metrics.topTraderVolumeSharePct >= 45) findings.push({ severity: "HIGH", code: "WASH_TRADE_SINGLE_WALLET_DOMINANCE", detail: "One trader accounts for at least 45% of observed volume." });
+  if (tradeCount >= 10 && metrics.flipVolumeSharePct >= 40) findings.push({ severity: "HIGH", code: "ROUND_TRIP_WASH_SIGNAL", detail: "Traders buying and selling within the sample account for at least 40% of volume." });
+  if (tradeCount >= 10 && metrics.uniqueTraders <= 3) findings.push({ severity: "MEDIUM", code: "THIN_TRADER_DIVERSITY", detail: "Three or fewer unique traders appear in the sample." });
+  if (tradeCount < 10) findings.push({ severity: "MEDIUM", code: "INSUFFICIENT_TRADE_SAMPLE", detail: "At least 10 valid observed trades are required." });
+  const high = findings.some((f) => f.severity === "HIGH" || f.severity === "CRITICAL");
+  const low = tradeCount < 10;
+  return { ...metrics, tradeDataSource: "coingecko-onchain-trade-tape", rpcSettlementVerified: false, tradeDataNote: "CoinGecko OnChain indexed trade tape validated for Solana Base58 signature/address format; rows are not individually re-queried via getTransaction.", forensicsStatus: low ? "LOW_SAMPLE" : "AVAILABLE", verdict: low ? "UNVERIFIED" : high ? "MANIPULATION_RISK" : findings.length ? "CAUTION" : "CLEAN", failClosed: low, findings, ownershipDisclosure: OWNERSHIP_DISCLOSURE };
+}
+
 export const AUDITED_TOKEN2022_EXTENSIONS = Object.freeze([
   "pausableConfig", "pausable", "nonTransferable", "permanentDelegate",
   "defaultAccountState", "transferHook", "metadataPointer", "tokenMetadata",

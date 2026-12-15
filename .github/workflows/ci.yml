@@ -48,7 +48,8 @@ jobs:
               assert.equal(h.failClosed, true);
               assert.equal(h.solanaNetwork, "mainnet-beta");
               const card = await (await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/.well-known/mcp/server-card.json")).json();
-              assert.equal(card.tools.length, 5);
+              assert.equal(card.tools.length, 6);
+              assert.ok(card.tools.some((tool) => tool.name === "inspect_pool_orderflow_forensics"));
               const act = await fetch("https://soltail-guardian.tranduybaocloud2026.workers.dev/actions.json");
               assert.equal(act.status, 200);
               assert.equal(act.headers.get("x-action-version"), "2.1.3");

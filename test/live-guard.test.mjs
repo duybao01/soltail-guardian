@@ -56,6 +56,17 @@ test("LIVE 1: BONK deep audit verifies owner-grouped holders, LP vault proofs, C
   );
 });
 
+test("LIVE pool forensics MCP returns observed JUP trades and canonical evidence hash", async () => {
+  clearCoingeckoState();
+  const response = await handleMcpJsonRpc({ jsonrpc: "2.0", id: 901, method: "tools/call", params: { name: "inspect_pool_orderflow_forensics", arguments: { mint: JUP_MINT } } }, liveEnv);
+  assert.equal(response.error, undefined, response.error?.message);
+  const result = response.result.structuredContent;
+  assert.equal(result.tradeStatus, "AVAILABLE");
+  assert.ok(result.trades.length > 0, "live pool tape must include observed trades");
+  assert.match(result.evidenceSha256, /^[0-9a-f]{64}$/);
+  console.log(`# LIVE JUP ORDERFLOW trades=${result.trades.length} pool=${result.poolAddress} sha256=${result.evidenceSha256}`);
+});
+
 test("LIVE 2: Fail-closed behavior on live JUP market data when holder RPC is unavailable (never SAFE or PASS)", async () => {
   const liveJup = await executeTokenAudit(JUP_MINT, liveEnv);
   assert.equal(liveJup.onchain.found, true);

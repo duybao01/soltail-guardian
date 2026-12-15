@@ -33,8 +33,121 @@ import {
   isValidSolanaAddress,
   solanaRpc,
 } from "../src/solana.mjs";
-import { COINGECKO_ATTRIBUTION, clearCoingeckoState, fetchUpstreamJson, getSolanaTokenDetail, normalizePool, parseRetryAfterSeconds } from "../src/coingecko.mjs";
-import { MCP_TOOLS, executeTokenAudit, executeWalletExposure, handleMcpJsonRpc } from "../src/mcp.mjs";
+import { COINGECKO_ATTRIBUTION, clearCoingeckoState, fetchPoolRecentTrades, fetchUpstreamJson, getSolanaTokenDetail, normalizePool, parseRetryAfterSeconds } from "../src/coingecko.mjs";
+import { MCP_TOOLS, executePoolOrderflowForensics, executeTokenAudit, executeWalletExposure, handleMcpJsonRpc } from "../src/mcp.mjs";
+import { analyzePoolOrderflowForensics } from "../src/risk-engine.mjs";
+
+test("pool orderflow forensics computes deterministic signals and fails closed below sample threshold", () => {
+  const trades = Array.from({ length: 12 }, (_, i) => ({ txHash: "1".repeat(64), trader: `${"1".repeat(31)}${"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"[i]}`, kind: i % 2 ? "sell" : "buy", volumeUsd: 10, timestamp: new Date(1_700_000_000_000 + i * 1000).toISOString() }));
+  const clean = analyzePoolOrderflowForensics({ status: "AVAILABLE", trades });
+  assert.equal(clean.verdict, "CLEAN");
+  assert.equal(clean.tradeCount, 12);
+  assert.equal(clean.uniqueTraders, 12);
+  assert.equal(analyzePoolOrderflowForensics({ status: "AVAILABLE", trades: trades.slice(0, 9) }).verdict, "UNVERIFIED");
+  assert.equal(analyzePoolOrderflowForensics({ status: "UNAVAILABLE", trades: [] }).verdict, "UNVERIFIED");
+  assert.equal(analyzePoolOrderflowForensics({ status: "AVAILABLE", trades: trades.map((t) => ({ ...t, kind: "buy" })) }).findings[0].code, "ONE_SIDED_BUY_TRAP");
+  const sellOnly = analyzePoolOrderflowForensics({ status: "AVAILABLE", trades: trades.slice(0, 10).map((t) => ({ ...t, kind: "sell" })) });
+  assert.equal(sellOnly.verdict, "MANIPULATION_RISK");
+  assert.equal(sellOnly.findings[0].code, "ONE_SIDED_SELL_PRESSURE");
+  assert.equal(sellOnly.failClosed, false);
+});
+
+test("pool orderflow fails closed when observed volume overflows finite arithmetic", () => {
+  const trades = Array.from({ length: 10 }, (_, i) => ({ trader: `trader-${i}`, kind: i % 2 ? "sell" : "buy", volumeUsd: 1e308 }));
+  const result = analyzePoolOrderflowForensics({ status: "AVAILABLE", trades });
+  assert.equal(result.verdict, "UNVERIFIED");
+  assert.equal(result.failClosed, true);
+  assert.equal(result.findings[0].code, "ORDERFLOW_NUMERIC_OVERFLOW");
+});
+
+test("pool trades reject non-Solana transaction signatures as malformed", async (t) => {
+  clearCoingeckoState();
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+    { attributes: { tx_hash: "tx0", tx_from_address: SAMPLE_PAYER, kind: "buy", volume_in_usd: "10", block_timestamp: "2024-01-01T00:00:00Z" } },
+    { attributes: { tx_hash: "1".repeat(64), tx_from_address: SAMPLE_PAYER, kind: "buy", volume_in_usd: "10", block_timestamp: "2024-01-01T00:00:00Z" } },
+  ] }));
+  const result = await fetchPoolRecentTrades(SAMPLE_PAYER);
+  assert.deepEqual(result.malformedTradeIndexes, [0]);
+  assert.equal(result.trades.length, 1);
+  assert.equal(result.trades[0].txHash, "1".repeat(64));
+});
+
+test("audit UI preserves audit and guardrail when forensics returns an HTTP error", async () => {
+  const html = renderDashboardHtml();
+  const start = html.indexOf("async function runAudit() {");
+  const end = html.indexOf("async function runBlinkSim()", start);
+  assert.ok(start >= 0 && end > start, "dashboard must expose the audit handler");
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, { value: id === "audit-mint" ? JUP_MINT : "2500", innerHTML: "", disabled: false });
+    return elements.get(id);
+  };
+  const audit = {
+    token: { name: "Jupiter", symbol: "JUP", gtScore: 80, coingeckoCoinId: "jupiter" },
+    risk: { verdict: "CAUTION", score: 70, grade: "B", findings: [] },
+    holdersChart7d: { status: "UNAVAILABLE", reason: "No chart" },
+    coingeckoTopHolders: { status: "UNAVAILABLE" },
+    evidenceBundle: { evidenceSha256: "hash" },
+    primaryPool: null,
+    onchain: { holderCheckStatus: "UNAVAILABLE", lpVaultProofs: [] },
+    solanaBlink: { actionUrl: "action", dialToPreview: "preview" },
+  };
+  const responses = [
+    { ok: true, json: async () => audit },
+    { ok: true, json: async () => ({ guardrail: { recommendedAction: "REQUIRE_MANUAL_REVIEW", rationale: "Review", suggestedChunks: 1, suggestedChunkUsd: 2500 } }) },
+    { ok: false, status: 503, json: async () => ({ error: "upstream unavailable" }) },
+  ];
+  const context = {
+    $: element,
+    fetch: async () => responses.shift(),
+    esc: (value) => String(value ?? ""),
+    fmtUsd: (value) => String(value ?? "Unavailable"),
+    fmtPct: (value) => String(value ?? "Unavailable"),
+    window: {},
+    Number,
+    encodeURIComponent,
+  };
+  runInNewContext(html.slice(start, end) + "\nrunAudit();", context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(element("audit-output").innerHTML, /Jupiter \(JUP\)/);
+  assert.match(element("audit-output").innerHTML, /REQUIRE_MANUAL_REVIEW/);
+  assert.match(element("audit-output").innerHTML, /Pool Orderflow Forensics · UNVERIFIED/);
+  assert.match(element("audit-output").innerHTML, /Forensics endpoint returned HTTP 503/);
+  assert.equal(context.window.__LAST_AUDIT__.audit, audit);
+  assert.equal(element("btn-audit").disabled, false);
+});
+
+test("pool orderflow forensics verifies an explicit pool belongs to the supplied mint", async (t) => {
+  clearCoingeckoState();
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    if (url.pathname.includes("/tokens/")) {
+      return Response.json({
+        data: { attributes: { name: "Jupiter", symbol: "JUP" } },
+        included: [{ type: "pool", id: `solana_${SAMPLE_PAYER}`, attributes: { address: SAMPLE_PAYER }, relationships: {} }],
+      });
+    }
+    if (url.pathname.endsWith("/trades")) {
+      return Response.json({ data: [] });
+    }
+    assert.fail(`Unexpected upstream request: ${url.pathname}`);
+  });
+
+  await assert.rejects(
+    executePoolOrderflowForensics({ mint: JUP_MINT, poolAddress: ORCA_PROGRAM }),
+    (error) => error.code === "POOL_MINT_MISMATCH" && error.status === 400,
+  );
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/tokens\//);
+
+  const result = await executePoolOrderflowForensics({ mint: JUP_MINT, poolAddress: SAMPLE_PAYER });
+  assert.equal(result.mint, JUP_MINT);
+  assert.equal(result.poolAddress, SAMPLE_PAYER);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].endsWith(`/pools/${SAMPLE_PAYER}/trades`));
+});
 import { renderDashboardHtml } from "../src/ui.mjs";
 import worker from "../src/worker.mjs";
 

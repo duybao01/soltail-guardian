@@ -8,6 +8,7 @@ import {
   COINGECKO_ATTRIBUTION,
   UpstreamError,
   buildConfig,
+  fetchPoolRecentTrades,
   getSolanaBenchmarks,
   getSolanaLongTailPools,
   getSolanaTokenDetail,
@@ -21,6 +22,7 @@ import { inspectSolanaMintOnChain, inspectSolanaWalletHoldings, isValidSolanaAdd
 import {
   OWNERSHIP_DISCLOSURE,
   canonicalizeJson,
+  analyzePoolOrderflowForensics,
   resolveReserveUsd,
   runAutonomousPolicyTriage,
   scoreTokenRisk,
@@ -99,7 +101,36 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "inspect_pool_orderflow_forensics",
+    description: "Analyzes live CoinGecko Solana pool trades for deterministic wash-trade and orderflow signals, with hashed evidence.",
+    inputSchema: { type: "object", properties: { mint: { type: "string" }, poolAddress: { type: "string" } }, additionalProperties: false },
+  },
 ];
+
+export async function executePoolOrderflowForensics({ mint, poolAddress } = {}, env = {}) {
+  if (mint !== undefined && !isValidSolanaAddress(mint)) throw new UpstreamError("Invalid Solana mint address", { status: 400, code: "INVALID_ADDRESS" });
+  if (poolAddress !== undefined && !isValidSolanaAddress(poolAddress)) throw new UpstreamError("Invalid Solana pool address", { status: 400, code: "INVALID_ADDRESS" });
+  if (!mint && !poolAddress) throw new UpstreamError("Provide mint or poolAddress", { status: 400, code: "INVALID_PARAM" });
+  let resolvedMint = mint || null;
+  let pool = poolAddress || null;
+  let tokenDetail = null;
+  if (!pool || mint) {
+    tokenDetail = await getSolanaTokenDetail(mint, env);
+    if (pool) {
+      const matchingPool = tokenDetail.topPools?.find((candidate) => candidate.poolAddress === pool);
+      if (!matchingPool) throw new UpstreamError("Pool is not listed for the supplied mint", { status: 400, code: "POOL_MINT_MISMATCH" });
+    } else {
+      pool = tokenDetail.topPools?.[0]?.poolAddress || null;
+    }
+    if (!pool || !isValidSolanaAddress(pool)) throw new UpstreamError("No verified primary pool found for mint", { status: 404, code: "PRIMARY_POOL_NOT_FOUND" });
+  }
+  const tradeResult = await fetchPoolRecentTrades(pool, env);
+  const forensics = analyzePoolOrderflowForensics(tradeResult);
+  const evidencePayload = { schema: "soltail-orderflow-forensics-v1", mint: resolvedMint, poolAddress: pool, source: tradeResult.source, tier: tradeResult.tier, endpoint: tradeResult.endpoint, trades: tradeResult.trades, malformedTradeIndexes: tradeResult.malformedTradeIndexes || [], forensics };
+  const evidenceSha256 = await sha256Hex(canonicalizeJson(evidencePayload));
+  return { ...evidencePayload, tradeStatus: tradeResult.status, reason: tradeResult.reason || null, evidenceSha256, ownershipDisclosure: OWNERSHIP_DISCLOSURE, attribution: COINGECKO_ATTRIBUTION };
+}
 
 export async function buildEvidenceBundle({
   checkedAt,
@@ -528,6 +559,12 @@ export async function handleMcpJsonRpc(body, env = {}, origin = "https://soltail
     }
     const toolArgs = args ?? {};
     const tool = MCP_TOOLS.find(({ name }) => name === toolName);
+    if (toolName === "inspect_pool_orderflow_forensics") {
+      const allowed = new Set(["mint", "poolAddress"]);
+      if (Object.keys(toolArgs).some((key) => !allowed.has(key)) || Object.keys(toolArgs).some((key) => typeof toolArgs[key] !== "string") || (!toolArgs.mint && !toolArgs.poolAddress)) {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: provide mint and/or poolAddress as strings; unknown arguments are rejected" } };
+      }
+    }
     const properties = {
       mint: { type: "string" },
       wallet: { type: "string" },
@@ -608,6 +645,8 @@ export async function handleMcpJsonRpc(body, env = {}, origin = "https://soltail
       } else if (toolName === "audit_solana_wallet_exposure") {
         if (!toolArgs.wallet) throw new Error("Missing required argument: wallet");
         data = await executeWalletExposure(toolArgs.wallet, env);
+      } else if (toolName === "inspect_pool_orderflow_forensics") {
+        data = await executePoolOrderflowForensics(toolArgs, env);
       } else {
         return {
           jsonrpc: "2.0",

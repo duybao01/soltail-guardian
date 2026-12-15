@@ -24,7 +24,7 @@ Autonomous Solana trading and portfolio agents face two fatal failure modes when
 
 ## 2. CoinGecko API Integration
 
-SolTail Guardian uses 7 live CoinGecko endpoints with per-hostname RFC 9110 `Retry-After` cooldowns (`429`/`503`) and short-TTL plain-value caching (zero cross-request Promise sharing):
+SolTail Guardian uses live CoinGecko endpoints with per-hostname RFC 9110 `Retry-After` cooldowns (`429`/`503`) and short-TTL plain-value caching (zero cross-request Promise sharing). It provides six Remote MCP tools, including `inspect_pool_orderflow_forensics`:
 
 | Endpoint | Purpose |
 | :--- | :--- |
@@ -33,6 +33,7 @@ SolTail Guardian uses 7 live CoinGecko endpoints with per-hostname RFC 9110 `Ret
 | `/onchain/networks/solana/tokens/{mint}?include=top_pools` | Deep liquidity reserves, FDV, 24h volume, buy/sell orderflow |
 | `/onchain/networks/solana/tokens/{mint}/info` | CoinGecko GT score, CoinGecko Coin ID, verified social/website metadata |
 | `/onchain/networks/solana/tokens/{mint}/top_holders` *(Analyst+)* | Cross-reference holder telemetry alongside RPC cryptographic verification |
+| `/onchain/networks/solana/pools/{pool}/trades` *(Analyst+)* | Live pool trade tape for deterministic orderflow and wash-trade forensics |
 | `/onchain/networks/solana/tokens/{mint}/holders_chart?days=7` *(Analyst+)* | 7-day holder count trajectory & exodus warning (`<= -25%`) |
 | `/onchain/simple/networks/solana/token_price/{mints}` | Batch valuation of SPL & Token-2022 wallet holdings |
 
@@ -54,12 +55,13 @@ SolTail Guardian uses 7 live CoinGecko endpoints with per-hostname RFC 9110 `Ret
 
 ## 4. Architecture & Remote MCP Server
 
-- **5 Remote MCP Tools (`POST /mcp`, JSON-RPC `2024-11-05` + `bin/soltail-agent.mjs mcp-stdio`):**
+- **6 Remote MCP Tools (`POST /mcp`, JSON-RPC `2024-11-05` + `bin/soltail-agent.mjs mcp-stdio`):**
   1. `scan_solana_trending_longtail`
   2. `audit_solana_token`
   3. `autonomous_watchlist_triage`
   4. `simulate_swap_guardrail`
   5. `audit_solana_wallet_exposure`
+  6. `inspect_pool_orderflow_forensics`
 - **Zero Native Dependencies:** Pure ESM JavaScript (`Node 22/24` + `Cloudflare Workers`).
 
 ---
@@ -88,6 +90,7 @@ npm run deploy
 ### Live Endpoints
 - `GET /health` — Service version (`6.1.0`), `failClosed: true`, `buildCommit`, `ownershipDisclosure`
 - `GET /api/audit/:mint` — Deep fail-closed audit + owner-grouped LP proofs + `evidenceBundle`
+- `GET /api/forensics/:mint` (optional `?pool=<POOL>`) — Live pool orderflow forensics with canonical evidence SHA-256
 - `GET /api/triage` — Autonomous fail-closed policy loop (`PASS` / `WATCH` / `REJECT`)
 - `GET /api/simulate?mint=...&tradeUsd=...` — Constant-product AMM guardrail (`EXECUTE` / `SPLIT_ORDERS` / `REQUIRE_MANUAL_REVIEW` / `ABORT`)
 - `GET /api/wallet/:address` — Read-only SOL + SPL + Token-2022 exposure scan

@@ -412,9 +412,17 @@ async function runAudit() {
   $("lp-proof-output").innerHTML = "";
   $("blink-output").innerHTML = "";
   try {
-    const [aRes, sRes] = await Promise.all([
+    const [aRes, sRes, forensic] = await Promise.all([
       fetch("/api/audit/" + encodeURIComponent(mint)),
       fetch("/api/simulate?mint=" + encodeURIComponent(mint) + "&tradeUsd=" + encodeURIComponent(tradeUsd)),
+      fetch("/api/forensics/" + encodeURIComponent(mint))
+        .then(async (res) => {
+          if (!res.ok) throw new Error("Forensics endpoint returned HTTP " + res.status);
+          const body = await res.json();
+          if (!body?.forensics) throw new Error(body?.error || "Forensics data is unavailable");
+          return body;
+        })
+        .catch((error) => ({ forensics: { verdict: "UNVERIFIED", tradeCount: 0, uniqueTraders: 0 }, ownershipDisclosure: "Orderflow forensics unavailable: " + error.message })),
     ]);
     const a = await aRes.json();
     const sim = await sRes.json();
@@ -447,6 +455,11 @@ async function runAudit() {
         '<div class="sub">Slot #' + esc(a.onchain?.slot ?? "n/a") + ' · Standard: ' + esc(a.onchain?.tokenStandard ?? "n/a") + ' · Holder Check: <b>' + esc(a.onchain?.holderCheckStatus || "UNAVAILABLE") + '</b></div>' +
         '<div class="sub">Non-LP Top-10 Owners: <b>' + fmtPct(a.onchain?.nonLpTop10OwnersPct) + '</b> · Owner-Grouped Top-10: <b>' + fmtPct(a.onchain?.ownerGroupedTop10Pct) + '</b> · Raw Top-10 Accts: <b>' + fmtPct(a.onchain?.rawTop10AccountsPct) + '</b> · Verified LP Excluded: <b>' + fmtPct(a.onchain?.lpVaultSupplyPct) + '</b></div>' +
         '<div style="margin-top:10px">' + (a.risk.findings || []).map((f) => '<div style="margin:6px 0"><span class="badge ' + esc(f.severity) + '">' + esc(f.severity) + '</span> ' + esc(f.detail) + '</div>').join("") + '</div>' +
+      '</div>' +
+      '<div class="stat">' +
+        '<div class="k">Pool Orderflow Forensics · ' + esc(forensic.forensics?.verdict || "UNVERIFIED") + '</div>' +
+        '<div class="sub">' + esc(forensic.forensics?.tradeCount ?? 0) + ' valid trades · ' + esc(forensic.forensics?.uniqueTraders ?? 0) + ' traders · CoinGecko attributed data</div>' +
+        '<div class="sub">' + esc(forensic.ownershipDisclosure || "") + '</div>' +
       '</div>' +
       '<div class="stat">' +
         '<div class="k">Autonomous Execution Guardrail ($' + tradeUsd.toLocaleString() + ' Swap)</div>' +

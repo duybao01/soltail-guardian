@@ -10,6 +10,17 @@
 const UA = "SolTailGuardian/6.1 (+https://github.com/duybao01/soltail-guardian)";
 const memCache = new Map();
 const hostCooldownUntil = new Map();
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function hasBase58DecodedLength(value, expectedLength) {
+  if (typeof value !== "string" || !value || [...value].some((char) => !BASE58_ALPHABET.includes(char))) return false;
+  let decoded = 0n;
+  for (const char of value) decoded = decoded * 58n + BigInt(BASE58_ALPHABET.indexOf(char));
+  let byteLength = 0;
+  while (decoded > 0n) { byteLength++; decoded >>= 8n; }
+  for (const char of value) { if (char !== "1") break; byteLength++; }
+  return byteLength === expectedLength;
+}
 
 export const COINGECKO_ATTRIBUTION = Object.freeze({
   provider: "CoinGecko",
@@ -102,6 +113,37 @@ export function parseRetryAfterSeconds(headerValue, nowMs = Date.now()) {
 export function clearCoingeckoState() {
   memCache.clear();
   hostCooldownUntil.clear();
+}
+
+export async function fetchPoolRecentTrades(poolAddress, env = {}) {
+  const pool = String(poolAddress ?? "").trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) throw new UpstreamError("Invalid Solana pool address", { status: 400, code: "INVALID_ADDRESS" });
+  const cfg = buildConfig(env);
+  const path = `/networks/solana/pools/${encodeURIComponent(pool)}/trades`;
+  const endpoint = `/onchain${path}`;
+  const bases = cfg.tier === "pro"
+    ? [{ base: "https://pro-api.coingecko.com/api/v3/onchain", headers: { "x-cg-pro-api-key": cfg.apiKey }, source: "coingecko-pro-onchain-trades" }, { base: "https://api.geckoterminal.com/api/v2", headers: {}, source: "geckoterminal-trades-fallback" }]
+    : [{ base: cgBase(cfg).onchain, headers: cgBase(cfg).headers, source: "coingecko-onchain-trades" }];
+  for (let i = 0; i < bases.length; i++) {
+    const candidate = bases[i];
+    try {
+      const { data } = await fetchUpstreamJson(`${candidate.base}${path}`, candidate.headers, { ttlMs: 15_000 });
+      const trades = [];
+      const malformed = [];
+      for (const [index, row] of (Array.isArray(data?.data) ? data.data : []).entries()) {
+        const a = row?.attributes;
+        const volumeUsd = typeof a?.volume_in_usd === "number" ? a.volume_in_usd : (typeof a?.volume_in_usd === "string" && a.volume_in_usd.trim() ? Number(a.volume_in_usd) : NaN);
+        const timestamp = typeof a?.block_timestamp === "string" && Number.isFinite(Date.parse(a.block_timestamp)) ? a.block_timestamp : null;
+        if (!hasBase58DecodedLength(a?.tx_hash, 64) || !hasBase58DecodedLength(a?.tx_from_address, 32) || !["buy", "sell"].includes(a?.kind) || !Number.isFinite(volumeUsd) || volumeUsd <= 0 || !timestamp) { malformed.push(index); continue; }
+        trades.push({ txHash: a.tx_hash, trader: a.tx_from_address, kind: a.kind, volumeUsd, timestamp });
+      }
+      return { status: trades.length ? "AVAILABLE" : "UNAVAILABLE", source: candidate.source, tier: cfg.tier, endpoint, poolAddress: pool, trades, malformedTradeIndexes: malformed, reason: trades.length ? null : "No valid trades returned" };
+    } catch (err) {
+      if (i + 1 < bases.length && ![404, 429, 503].includes(err?.status) && err?.code !== "UPSTREAM_REDIRECT_BLOCKED") continue;
+      return { status: "UNAVAILABLE", source: `${candidate.source}-unavailable`, tier: cfg.tier, endpoint, poolAddress: pool, trades: [], reason: String(err?.message || err), httpStatus: err?.status ?? null };
+    }
+  }
+  return { status: "UNAVAILABLE", source: "coingecko-onchain-trades-unavailable", tier: cfg.tier, endpoint, poolAddress: pool, trades: [], reason: "No eligible upstream" };
 }
 
 function getCache(key) {
