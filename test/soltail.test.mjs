@@ -552,10 +552,50 @@ test("Jupiter CLMM impact drives slippage actions and preserves fail-closed toke
 });
 
 test("dashboard script compiles and escapes all five HTML special characters", () => {
-  const script = renderDashboardHtml().match(/<script>([\s\S]*?)<\/script>/)[1];
+  const html = renderDashboardHtml();
+  assert.ok(html.includes('<option value="3" selected>Audit 3 pools (fast)</option>'));
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   assert.doesNotThrow(() => new Function(script));
   const escDefinition = script.match(/^const esc = .*$/m)[0];
   assert.equal(runInNewContext(escDefinition + "\nesc(input);", { input: "&<>\"'" }), "&amp;&lt;&gt;&quot;&#39;");
+});
+
+test("triage and audit display verified Top-20 bounds alongside the sampled percentage", async () => {
+  const html = renderDashboardHtml();
+  const triage = html.slice(html.indexOf("async function runTriage() {"), html.indexOf("window.jumpAudit ="));
+  const audit = html.slice(html.indexOf("async function runAudit() {"), html.indexOf("async function runBlinkSim()"));
+  const pool = { baseMint: JUP_MINT, baseSymbol: "JUP", reserveUsd: 500_000 };
+  const onchain = {
+    found: true, holderCheckStatus: "VERIFIED", holderSampleTruncated: true, nonLpTop10OwnersPct: 9.09,
+    maxPossibleNonLpTop10Pct: 90.91, mintAuthorityRevoked: true, freezeAuthorityRevoked: true,
+  };
+  const risk = scoreTokenRisk({ pool, onchain });
+  const items = [{ pool, onchain, risk }];
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, { value: id === "audit-mint" ? JUP_MINT : "3", innerHTML: "" });
+    return elements.get(id);
+  };
+  const context = {
+    $: element, window: {}, esc: (value) => String(value ?? ""), fmtUsd: String, fmtPct: (value) => value + "%",
+    fetch: async (path) => ({
+      ok: true,
+      json: async () => {
+        if (path.startsWith("/api/triage?")) return { items, triage: runAutonomousPolicyTriage(items) };
+        if (path.startsWith("/api/audit/")) return { token: { name: "Jupiter", symbol: "JUP" }, onchain, risk };
+        if (path.startsWith("/api/forensics/")) return { forensics: {} };
+        assert.match(path, /^\/api\/simulate\?/);
+        return {};
+      },
+    }),
+  };
+  await runInNewContext(triage + audit + "\n(async () => { await runTriage(); await runAudit(); })();", context);
+  const label = /9\.09%<\/b> · Top-20 RPC verified · fail-closed bounds/;
+  assert.match(element("triage-body").innerHTML, label);
+  assert.match(element("audit-output").innerHTML, label);
+  assert.doesNotMatch(element("triage-body").innerHTML, /holder concentration unverified/);
+  assert.equal(risk.failClosed, true);
+  assert.equal(context.window.__LAST_TRIAGE__.triage.decisions[0].decision, "WATCH");
 });
 
 test("bounded audit mapper preserves input order with at most two audits in flight", async () => {
@@ -4038,6 +4078,88 @@ test("Token-2022 malformed extension data fails closed while valid dangerous ext
   const malformedPause = await inspect([{ extension: "pausableConfig", state: null }]);
   assert.equal(malformedPause.mintPaused, false);
   assert.equal(malformedPause.extensionsVerified, false);
+});
+
+test("Token-2022 transfer fees use the higher schedule and malformed schedules fail closed", async (t) => {
+  clearSolanaRpcState();
+  t.after(clearSolanaRpcState);
+  let extensions = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { method, params } = JSON.parse(init.body);
+    const mint = {
+      ...parsedMintAccount({ ...VERIFIED_MINT_INFO, supply: "100", extensions }),
+      owner: SPL_TOKEN_2022_PROGRAM,
+    };
+    if (method === "getGenesisHash") return rpcResult(SOLANA_MAINNET_GENESIS_HASH);
+    if (method === "getAccountInfo") return rpcResult({ context: { slot: 100 }, value: mint });
+    if (method === "getTokenLargestAccounts") return rpcResult({ value: [{ address: SAMPLE_PAYER, amount: "100" }] });
+    assert.equal(method, "getMultipleAccounts");
+    const value = params[1].encoding === "jsonParsed"
+      ? [mint, parsedTokenAccount(WHALE_OWNER, "100", SPL_TOKEN_2022_PROGRAM)]
+      : [{ owner: SYSTEM_PROGRAM }];
+    return rpcResult({ value });
+  });
+  const pool = { dexId: "raydium-cpmm", reserveUsd: 500_000 };
+  const inspect = () => inspectSolanaMintOnChain(JUP_MINT, RPC_ENV);
+  const fee = (transferFeeBasisPoints) => ({ transferFeeBasisPoints });
+  const baseline = await inspect();
+  assert.equal(baseline.transferFeeBps, null);
+  assert.equal(baseline.holderCheckStatus, "VERIFIED");
+  const baseRisk = scoreTokenRisk({ pool, onchain: baseline });
+  assert.equal(baseRisk.failClosed, false);
+
+  for (const [state, bps, code, severity, detail, score] of [
+    [{ newerTransferFee: fee(0), olderTransferFee: fee(0) }, 0, "TOKEN2022_ZERO_TRANSFER_FEE", "PASS", "0.00", baseRisk.score],
+    [{ newerTransferFee: fee(100), olderTransferFee: fee(250) }, 250, "TOKEN2022_TRANSFER_FEE", "MEDIUM", "2.50", baseRisk.score - 8],
+    [{ newerTransferFee: fee(0), olderTransferFee: fee(999) }, 999, "TOKEN2022_TRANSFER_FEE", "MEDIUM", "9.99", baseRisk.score - 8],
+    [{ newerTransferFee: fee(1000), olderTransferFee: fee(0) }, 1000, "TOKEN2022_HIGH_TRANSFER_FEE", "CRITICAL", "10.00", 44],
+    [{ newerTransferFee: fee(1500), olderTransferFee: fee(250) }, 1500, "TOKEN2022_HIGH_TRANSFER_FEE", "CRITICAL", "15.00", 44],
+    [{ newerTransferFee: fee(0), olderTransferFee: fee(10_000) }, 10_000, "TOKEN2022_HIGH_TRANSFER_FEE", "CRITICAL", "100.00", 44],
+  ]) {
+    extensions = [{ extension: "transferFeeConfig", state }];
+    const onchain = await inspect();
+    assert.equal(onchain.extensionsVerified, true);
+    assert.equal(onchain.transferFeeBps, bps);
+    const risk = scoreTokenRisk({ pool, onchain });
+    assert.equal(risk.verificationStatus, "VERIFIED");
+    assert.equal(risk.failClosed, false);
+    assert.equal(risk.score, score);
+    assert.equal(risk.confirmedDanger, bps >= 1000);
+    if (bps >= 1000) {
+      assert.equal(risk.verdict, "DANGER");
+      assert.equal(risk.maxSafeTradeUsd, 0);
+    }
+    assert.deepEqual(risk.findings.find((finding) => finding.code === code),
+      { code, severity, detail: "Transfer fee of " + detail + "%" });
+  }
+
+  const malformedStates = [
+    undefined, null, [], {},
+    { newerTransferFee: fee(0) },
+    { olderTransferFee: fee(0) },
+    { newerTransferFee: 0, olderTransferFee: fee(0) },
+    { newerTransferFee: fee(0), olderTransferFee: [] },
+  ];
+  for (const badFee of [null, {}, fee("bad"), fee(-1), fee(1.5), fee(10_001)]) {
+    malformedStates.push({ newerTransferFee: badFee, olderTransferFee: fee(1500) });
+    malformedStates.push({ newerTransferFee: fee(1500), olderTransferFee: badFee });
+  }
+  for (const state of malformedStates) {
+    extensions = [{ extension: "transferFeeConfig", state }];
+    const onchain = await inspect();
+    assert.equal(onchain.extensionsVerified, false);
+    assert.equal(onchain.transferFeeBps, null);
+    const risk = scoreTokenRisk({ pool, onchain });
+    assert.equal(risk.verdict, "UNKNOWN");
+    assert.equal(risk.failClosed, true);
+    assert.equal(risk.maxSafeTradeUsd, 0);
+    assert.ok(risk.findings.some(({ code }) => code === "TOKEN2022_EXTENSIONS_UNVERIFIED"));
+  }
+  const legacyRisk = scoreTokenRisk({ pool, onchain: {
+    ...baseline, extensions: ["transferFeeConfig"], transferFeeBps: undefined,
+  } });
+  assert.equal(legacyRisk.failClosed, true);
+  assert.ok(legacyRisk.findings.some(({ code }) => code === "TOKEN2022_EXTENSIONS_UNVERIFIED"));
 });
 
 test("Newer holder snapshots confirm zero supply or a Token-2022 pause despite holder drift", async (t) => {

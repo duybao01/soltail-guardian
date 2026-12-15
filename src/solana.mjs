@@ -923,6 +923,18 @@ async function readMintSnapshot(
   const isToken2022 = ownerProgram === SPL_TOKEN_2022_PROGRAM;
   const rawExtensions = isToken2022 && Array.isArray(info.extensions) ? info.extensions : [];
   const auditedExtensionNames = new Set(AUDITED_TOKEN2022_EXTENSIONS);
+  const transferFeeConfigBps = (state) => {
+    if (!state || typeof state !== "object" || Array.isArray(state)) return null;
+    let maxBps = null;
+    for (const field of ["newerTransferFee", "olderTransferFee"]) {
+      const fee = state[field];
+      if (!fee || typeof fee !== "object" || Array.isArray(fee)) return null;
+      const bps = fee.transferFeeBasisPoints;
+      if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) return null;
+      maxBps = Math.max(maxBps ?? 0, bps);
+    }
+    return maxBps;
+  };
   const extensionEntryValid = (e) => {
     if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.extension !== "string") return false;
     const extName = e.extension.trim();
@@ -931,6 +943,7 @@ async function readMintSnapshot(
       return e.state && typeof e.state === "object" && !Array.isArray(e.state) && typeof e.state.paused === "boolean";
     if (extName === "defaultAccountState")
       return e.state && typeof e.state === "object" && !Array.isArray(e.state) && typeof e.state.accountState === "string" && ["initialized", "frozen"].includes(e.state.accountState.trim().toLowerCase());
+    if (extName === "transferFeeConfig") return transferFeeConfigBps(e.state) !== null;
     return true;
   };
   const extensionsVerified = !isToken2022 || (Array.isArray(info.extensions) && rawExtensions.every(extensionEntryValid)) ||
@@ -945,6 +958,12 @@ async function readMintSnapshot(
     : !Array.isArray(info.extensions) ? "Token-2022 info.extensions is not an array"
       : "Token-2022 info.extensions contains a missing, malformed, or unparseable entry";
   const extensions = rawExtensions.map((e) => typeof e?.extension === "string" && e.extension.trim() ? e.extension.trim() : "unknown");
+  const transferFees = rawExtensions
+    .filter((_, index) => extensions[index] === "transferFeeConfig")
+    .map((entry) => transferFeeConfigBps(entry.state));
+  const transferFeeBps = transferFees.length > 0 && !transferFees.includes(null)
+    ? transferFees.reduce((max, bps) => Math.max(max, bps), 0)
+    : null;
   const defaultAccountStateFrozen = rawExtensions.some(
     (e) => typeof e?.extension === "string" && e.extension.trim() === "defaultAccountState" && String(e?.state?.accountState || "").trim().toLowerCase() === "frozen"
   );
@@ -979,6 +998,7 @@ async function readMintSnapshot(
     extensions,
     extensionsVerified,
     extensionsError,
+    transferFeeBps,
     largestAccountsSlot: holderData.largestAccountsSlot ?? null,
     holderSnapshotSlot: holderData.holderSnapshotSlot ?? null,
     holderSlotDelta: holderData.holderSlotDelta ?? null,

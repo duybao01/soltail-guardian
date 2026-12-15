@@ -47,7 +47,7 @@ export function analyzePoolOrderflowForensics(tradeResult) {
 
 export const AUDITED_TOKEN2022_EXTENSIONS = Object.freeze([
   "pausableConfig", "pausable", "nonTransferable", "permanentDelegate",
-  "defaultAccountState", "transferHook", "metadataPointer", "tokenMetadata",
+  "defaultAccountState", "transferHook", "transferFeeConfig", "metadataPointer", "tokenMetadata",
   "groupPointer", "tokenGroup", "groupMemberPointer", "tokenGroupMember",
 ]);
 const AUDITED_TOKEN2022_EXTENSION_SET = new Set(AUDITED_TOKEN2022_EXTENSIONS);
@@ -111,13 +111,16 @@ export function scoreTokenRisk({
 
   const holderSampleTruncated = onchain?.holderSampleTruncated === true;
   let criticalConfirmedDanger = false;
-  const unsupportedToken2022Extensions = onchain?.isToken2022 === true && Array.isArray(onchain.extensions)
-    ? onchain.extensions
-      .map((extension) => typeof extension === "string" ? extension.trim() : "")
-      .filter((extension) => !AUDITED_TOKEN2022_EXTENSION_SET.has(extension))
+  const extensionNames = Array.isArray(onchain?.extensions)
+    ? onchain.extensions.map((extension) => typeof extension === "string" ? extension.trim() : "")
     : [];
-  const token2022ExtensionsUnverified = onchain?.isToken2022 === true &&
-    (onchain.extensionsVerified === false || (onchain.extensionsVerified !== true && !Array.isArray(onchain.extensions)) || unsupportedToken2022Extensions.length > 0);
+  const unsupportedToken2022Extensions = extensionNames.filter((extension) => !AUDITED_TOKEN2022_EXTENSION_SET.has(extension));
+  const hasTransferFeeConfig = extensionNames.includes("transferFeeConfig");
+  const transferFeeBps = onchain?.transferFeeBps;
+  const transferFeeVerified = Number.isInteger(transferFeeBps) && transferFeeBps >= 0 && transferFeeBps <= 10_000;
+  const token2022ExtensionsUnverified = (hasTransferFeeConfig && !transferFeeVerified) || (onchain?.isToken2022 === true &&
+    (onchain.extensionsVerified === false || (onchain.extensionsVerified !== true && !Array.isArray(onchain.extensions)) ||
+      unsupportedToken2022Extensions.length > 0));
 
   // 1. Solana Mainnet On-Chain Mint & Holder Verification (highest weight, strictly fail-closed)
   if (onchainVerified) {
@@ -208,6 +211,20 @@ export function scoreTokenRisk({
         code: "TOKEN2022_TRANSFER_HOOK",
         detail: "Token-2022 TransferHook program attached — external program executes on every transfer.",
       });
+    }
+
+    if (hasTransferFeeConfig && transferFeeVerified) {
+      const detail = `Transfer fee of ${(transferFeeBps / 100).toFixed(2)}%`;
+      if (transferFeeBps >= 1_000) {
+        rawScore -= 30;
+        criticalConfirmedDanger = true;
+        findings.push({ severity: "CRITICAL", code: "TOKEN2022_HIGH_TRANSFER_FEE", detail });
+      } else if (transferFeeBps > 0) {
+        rawScore -= 8;
+        findings.push({ severity: "MEDIUM", code: "TOKEN2022_TRANSFER_FEE", detail });
+      } else {
+        findings.push({ severity: "PASS", code: "TOKEN2022_ZERO_TRANSFER_FEE", detail });
+      }
     }
 
     if (holderCheckStatus === "NO_SUPPLY") {

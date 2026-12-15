@@ -204,6 +204,7 @@ export function renderDashboardHtml(origin = "") {
         <input id="triage-min-score" type="number" value="65" min="0" max="100" style="width:115px" title="Min Risk Score" />
         <input id="triage-min-liq" type="number" value="50000" min="0" step="10000" style="width:140px" title="Min Pool Liquidity USD" />
         <select id="triage-limit">
+          <option value="3" selected>Audit 3 pools (fast)</option>
           <option value="5">Audit 5 pools</option>
           <option value="8">Audit 8 pools</option>
         </select>
@@ -371,11 +372,18 @@ async function runTriage() {
     $("triage-body").innerHTML = d.triage.decisions.map((item, idx) => {
       const raw = d.items?.[idx];
       const oc = raw?.onchain;
+      const firstReason = item.reasons[0];
+      const boundsReason = item.holderCheckStatus === "VERIFIED"
+        ? [firstReason, ...(raw?.risk?.unverifiedReasons ?? [])].find((reason) => reason?.startsWith("Solana RPC top-20 sample verifies"))
+        : undefined;
+      const displayReason = boundsReason && firstReason?.startsWith("Fail-closed: holder concentration unverified")
+        ? boundsReason : firstReason;
       const authTxt = oc?.found
         ? '<span class="badge ' + (oc.mintAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.mintAuthorityRevoked ? "Mint Revoked" : "MINT ACTIVE") + '</span> ' +
           '<span class="badge ' + (oc.freezeAuthorityRevoked ? "PASS" : "REJECT") + '">' + (oc.freezeAuthorityRevoked ? "Freeze Revoked" : "FREEZE ACTIVE") + '</span>' +
           "<br/><span class='sub'>Non-LP Top-10: <b>" + fmtPct(oc.nonLpTop10OwnersPct) + "</b>" +
-          (oc.lpVaultProofs?.length ? " (" + oc.lpVaultProofs.length + " LP excl.)" : "") + "</span>"
+          (oc.lpVaultProofs?.length ? " (" + oc.lpVaultProofs.length + " LP excl.)" : "") +
+          (boundsReason ? " · Top-20 RPC verified · fail-closed bounds" : "") + "</span>"
         : "<span class='badge UNKNOWN'>RPC Unverified</span>";
       return "<tr>" +
         "<td><b>" + esc(item.symbol) + "</b><br/><span class='mono sub'>" + esc(item.mint.slice(0, 6)) + "..." + esc(item.mint.slice(-4)) + "</span></td>" +
@@ -383,7 +391,7 @@ async function runTriage() {
         "<td>" + fmtUsd(item.reserveUsd) + "<br/><span class='sub'>Max safe: " + (item.maxSafeTradeUsd === null ? "Unverified / Quote Required" : fmtUsd(item.maxSafeTradeUsd)) + "</span></td>" +
         "<td>" + authTxt + "</td>" +
         "<td><b>" + item.score + "/100</b> (" + esc(item.grade) + ")<br/><span class='badge " + esc(item.verdict) + "'>" + esc(item.verdict) + "</span></td>" +
-        "<td><span class='badge " + esc(item.decision) + "'>" + esc(item.decision) + "</span><br/><span class='sub'>" + esc(item.reasons[0]) + "</span></td>" +
+        "<td><span class='badge " + esc(item.decision) + "'>" + esc(item.decision) + "</span><br/><span class='sub'>" + esc(displayReason) + "</span></td>" +
         "<td><button class='chip' data-jump-mint='" + esc(item.mint) + "'>Inspect &amp; Blink</button></td>" +
         "</tr>";
     }).join("");
@@ -445,6 +453,8 @@ async function runAudit() {
       '</div>';
 
     const guardClass = g.recommendedAction === "EXECUTE" ? "PASS" : g.recommendedAction === "SPLIT_ORDERS" ? "WATCH" : g.recommendedAction === "REQUIRE_MANUAL_REVIEW" ? "UNKNOWN" : "REJECT";
+    const hasHolderBounds = a.onchain?.holderCheckStatus === "VERIFIED" &&
+      a.risk.unverifiedReasons?.some((reason) => reason.startsWith("Solana RPC top-20 sample verifies"));
 
     $("audit-output").innerHTML =
       '<div class="stat">' +
@@ -452,7 +462,9 @@ async function runAudit() {
         '<div class="v">' + esc(a.token.name) + ' (' + esc(a.token.symbol) + ') · <span class="badge ' + esc(a.risk.verdict) + '">' + a.risk.score + '/100 ' + esc(a.risk.verdict) + ' (' + esc(a.risk.grade) + ')</span></div>' +
         '<div class="sub" style="margin-top:6px">Price: <b>' + fmtUsd(a.token.priceUsd) + '</b> · Pool Liquidity: <b>' + fmtUsd(a.primaryPool ? a.primaryPool.reserveUsd : a.token?.totalReserveUsd) + '</b> · 24h Vol: <b>' + fmtUsd(a.token.volume24hUsd) + '</b></div>' +
         '<div class="sub">Slot #' + esc(a.onchain?.slot ?? "n/a") + ' · Standard: ' + esc(a.onchain?.tokenStandard ?? "n/a") + ' · Holder Check: <b>' + esc(a.onchain?.holderCheckStatus || "UNAVAILABLE") + '</b></div>' +
-        '<div class="sub">Non-LP Top-10 Owners: <b>' + fmtPct(a.onchain?.nonLpTop10OwnersPct) + '</b> · Owner-Grouped Top-10: <b>' + fmtPct(a.onchain?.ownerGroupedTop10Pct) + '</b> · Raw Top-10 Accts: <b>' + fmtPct(a.onchain?.rawTop10AccountsPct) + '</b> · Verified LP Excluded: <b>' + fmtPct(a.onchain?.lpVaultSupplyPct) + '</b></div>' +
+        '<div class="sub">Non-LP Top-10 Owners: <b>' + fmtPct(a.onchain?.nonLpTop10OwnersPct) + '</b>' +
+        (hasHolderBounds ? ' · Top-20 RPC verified · fail-closed bounds' : '') +
+        ' · Owner-Grouped Top-10: <b>' + fmtPct(a.onchain?.ownerGroupedTop10Pct) + '</b> · Raw Top-10 Accts: <b>' + fmtPct(a.onchain?.rawTop10AccountsPct) + '</b> · Verified LP Excluded: <b>' + fmtPct(a.onchain?.lpVaultSupplyPct) + '</b></div>' +
         '<div style="margin-top:10px">' + (a.risk.findings || []).map((f) => '<div style="margin:6px 0"><span class="badge ' + esc(f.severity) + '">' + esc(f.severity) + '</span> ' + esc(f.detail) + '</div>').join("") + '</div>' +
       '</div>' +
       '<div class="stat">' +
