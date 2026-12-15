@@ -177,7 +177,7 @@ export function renderDashboardHtml(origin = "") {
     <div class="cg-telemetry">
       <div><strong>Live Verification Pipeline:</strong> CoinGecko On-Chain (<code>trending_pools</code>, <code>tokens/{mint}/info</code>, <code>top_holders</code>, <code>holders_chart</code>) -&gt; Solana Mainnet RPC (<code>getAccountInfo</code>, <code>getTokenLargestAccounts</code>, <code>getMultipleAccounts</code> owner/program LP proof)</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button id="btn-batch-bluechips" class="chip">Batch RugCheck: JUP·BONK·RAY·JTO·WIF</button>
+        <button id="btn-batch-bluechips" class="chip">Batch RugCheck: JUP·BONK</button>
         <button id="btn-export-triage-csv" class="chip">Export CSV</button>
         <button id="btn-export-triage-json" class="chip">Export JSON</button>
       </div>
@@ -274,7 +274,7 @@ export function renderDashboardHtml(origin = "") {
           <option value="audit">tools/call — audit_solana_token (JUP + Evidence Bundle)</option>
           <option value="sim">tools/call — simulate_swap_guardrail (BONK, $5,000)</option>
           <option value="triage">tools/call — autonomous_watchlist_triage (top 4 trending)</option>
-          <option value="forensics">tools/call — inspect_pool_orderflow_forensics (JUP, 300 trades)</option>
+          <option value="forensics">tools/call — inspect_pool_orderflow_forensics (JUP live trades)</option>
         </select>
         <button id="btn-mcp" class="btn">Send Live JSON-RPC 2.0 to /mcp</button>
       </div>
@@ -307,7 +307,7 @@ const fmtUsd = (n) => {
   return "$0.00";
 };
 const fmtPct = (n) => (n === null || n === undefined || !Number.isFinite(Number(n))) ? "Unverified" : Number(n).toFixed(2) + "%";
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -380,7 +380,7 @@ async function runTriage() {
       return "<tr>" +
         "<td><b>" + esc(item.symbol) + "</b><br/><span class='mono sub'>" + esc(item.mint.slice(0, 6)) + "..." + esc(item.mint.slice(-4)) + "</span></td>" +
         "<td>" + fmtUsd(item.priceUsd) + "<br/><span class='sub'>Vol: " + fmtUsd(item.volume24hUsd) + "</span></td>" +
-        "<td>" + fmtUsd(item.reserveUsd) + "<br/><span class='sub'>Max safe: " + fmtUsd(item.maxSafeTradeUsd) + "</span></td>" +
+        "<td>" + fmtUsd(item.reserveUsd) + "<br/><span class='sub'>Max safe: " + (item.maxSafeTradeUsd === null ? "Unverified / Quote Required" : fmtUsd(item.maxSafeTradeUsd)) + "</span></td>" +
         "<td>" + authTxt + "</td>" +
         "<td><b>" + item.score + "/100</b> (" + esc(item.grade) + ")<br/><span class='badge " + esc(item.verdict) + "'>" + esc(item.verdict) + "</span></td>" +
         "<td><span class='badge " + esc(item.decision) + "'>" + esc(item.decision) + "</span><br/><span class='sub'>" + esc(item.reasons[0]) + "</span></td>" +
@@ -466,7 +466,11 @@ async function runAudit() {
         '<div class="k">Autonomous Execution Guardrail ($' + tradeUsd.toLocaleString() + ' Swap)</div>' +
         '<div class="v"><span class="badge ' + guardClass + '">' + esc(g.recommendedAction) + '</span></div>' +
         '<div class="sub" style="margin-top:8px">' + esc(g.rationale) + '</div>' +
-        '<div class="sub" style="margin-top:8px">Est. AMM Price Impact: <b>' + (g.estimatedPriceImpactPct != null ? esc(g.estimatedPriceImpactPct) + '%' : 'Unavailable') + '</b> · Suggested Chunks: <b>' + esc(g.suggestedChunks) + ' x ' + fmtUsd(g.suggestedChunkUsd) + '</b></div>' +
+        '<div class="sub" style="margin-top:8px">Est. Price Impact: <b>' + (g.estimatedPriceImpactPct != null ? esc(g.estimatedPriceImpactPct) + '%' : 'Unavailable') + '</b> · Suggested Chunks: <b>' + esc(g.suggestedChunks) + ' x ' + fmtUsd(g.suggestedChunkUsd) + '</b></div>' +
+        (g.slippageModel ? '<div class="sub">Slippage model: ' + esc(g.slippageModel) + '</div>' : '') +
+        (g.slippageModel === "JUPITER_EXECUTABLE_QUOTE"
+          ? '<div class="sub">Jupiter route: ' + esc(g.jupiterQuote.routeLabels.join(" → ")) + ' · Price impact: ' + esc(g.jupiterQuote.priceImpactBps) + ' bps</div>'
+          : '') +
         '<div style="margin-top:14px;padding-top:10px;border-top:1px solid #dce4ef">' +
           '<div class="k">Executable Solana Mainnet Action / Blink</div>' +
           '<div class="mono sub" style="margin-top:4px;word-break:break-all">' + esc(a.solanaBlink?.actionUrl) + '</div>' +
@@ -552,7 +556,7 @@ async function runMcp() {
 
 $("btn-triage").addEventListener("click", runTriage);
 $("btn-batch-bluechips").addEventListener("click", async () => {
-  $("triage-body").innerHTML = '<tr><td colspan="7" class="sub">Running parallel live SPL + CoinGecko Pro RugCheck on JUP, BONK, RAY, JTO, WIF...</td></tr>';
+  $("triage-body").innerHTML = '<tr><td colspan="7" class="sub">Running parallel live SPL + CoinGecko Pro RugCheck on JUP, BONK...</td></tr>';
   try {
     const res = await fetch("/api/batch-audit", {
       method: "POST",
@@ -561,9 +565,6 @@ $("btn-batch-bluechips").addEventListener("click", async () => {
         mints: [
           "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
           "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-          "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
-          "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
-          "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
         ],
       }),
     });
@@ -578,7 +579,10 @@ $("btn-batch-bluechips").addEventListener("click", async () => {
       '<div class="stat"><div class="k">DANGER</div><div class="v down">' + rows.filter((x) => x.verdict === "DANGER").length + '</div></div>';
     $("triage-body").innerHTML = rows.map((x) =>
       x.error
-        ? '<tr><td colspan="7" class="down">' + esc(x.mint) + ': ' + esc(x.error) + '</td></tr>'
+        ? '<tr><td colspan="7" class="down">' +
+          (x.verdict ? '<span class="badge ' + esc(x.verdict) + '">' + esc(x.verdict) + '</span> ' : '') +
+          (x.guardrail?.recommendedAction ? '<b>' + esc(x.guardrail.recommendedAction) + '</b> ' : '') +
+          esc(x.mint) + ': ' + esc(x.error) + '</td></tr>'
         : '<tr><td><b>' + esc(x.symbol) + '</b><br/><span class="mono sub">' + esc(x.mint.slice(0, 6)) + '...' + esc(x.mint.slice(-4)) + '</span></td>' +
           '<td>' + fmtUsd(x.priceUsd) + '<br/><span class="sub">' + esc(x.name) + '</span></td>' +
           '<td>' + fmtUsd(x.reserveUsd) + '</td>' +

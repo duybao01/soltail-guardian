@@ -13,25 +13,33 @@ import {
 } from "./coingecko.mjs";
 import {
   SOLANA_MAINNET_CAIP2,
+  buildUnsignedMemoTransaction,
   buildVerifiedMainnetAttestationTx,
+  checkObservedMintSlotStaleness,
+  createObservedMintSlotChecker,
   isValidSolanaAddress,
+  withObservedMintSlotPin,
 } from "./solana.mjs";
 import {
   OWNERSHIP_DISCLOSURE,
+  isConstantProductPool,
   resolveReserveUsd,
   runAutonomousPolicyTriage,
-  simulateSwapGuardrail,
 } from "./risk-engine.mjs";
 import {
   MCP_PROTOCOL_VERSION,
   MCP_TOOLS,
   SERVICE_VERSION,
   executeScan,
-  executeSwapAudit,
+  executeSwapSimulation,
   executeTokenAudit,
   executePoolOrderflowForensics,
   executeWalletExposure,
   handleMcpJsonRpc,
+  mapWithConcurrency,
+  rebuildSupersededMintResult,
+  refreshSupersededMintResults,
+  shouldDowngradeMintResult,
 } from "./mcp.mjs";
 import { renderDashboardHtml } from "./ui.mjs";
 
@@ -60,7 +68,7 @@ function jsonRes(data, status = 200, extraHeaders = {}) {
   });
 }
 
-function errorResponse(err, extraHeaders = {}) {
+function errorResponse(err, extraHeaders = {}, details = {}) {
   const status = err instanceof UpstreamError && Number.isInteger(err.status) ? err.status : 500;
   const headers = { ...extraHeaders };
   if (err?.retryAfter != null) headers["Retry-After"] = String(err.retryAfter);
@@ -70,6 +78,7 @@ function errorResponse(err, extraHeaders = {}) {
       code: err?.code || "INTERNAL_ERROR",
       ...(err?.retryAfter != null ? { retryAfter: err.retryAfter } : {}),
       ...err?.details,
+      ...details,
     },
     status,
     headers
@@ -110,6 +119,14 @@ function buildGuardMemoText(audit) {
   const liqTag = liqStr !== null && liqStr !== undefined ? Math.round(liqStr) : "unverified";
   const symbol = String(audit.token.symbol || "UNKNOWN").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 24);
   return `SOLTAIL_GUARD_V2|mint=${audit.token.mint}|sym=${symbol}|score=${audit.risk.score}|verdict=${audit.risk.verdict}|liqUsd=${liqTag}|sha256=${audit.evidenceBundle.evidenceSha256}`;
+}
+
+function confirmedActionRisk(audit) {
+  return audit.risk.verdict === "DANGER" ? {
+    verdict: audit.risk.verdict,
+    risk: audit.risk,
+    evidenceSha256: audit.evidenceBundle.evidenceSha256,
+  } : {};
 }
 
 export default {
@@ -160,36 +177,56 @@ export default {
       if (path === "/api/batch-audit" && request.method === "POST") {
         const body = await request.json().catch(() => null);
         if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.mints)) {
-          return jsonRes({ error: "Expected JSON object with `mints` array (1-6 valid Solana SPL mint addresses)." }, 400);
+          return jsonRes({ error: "Expected JSON object with `mints` array (1-2 valid Solana SPL mint addresses)." }, 400);
         }
-        const rawMints = body.mints.map((m) => String(m || "").trim()).filter(Boolean);
-        if (rawMints.length === 0 || rawMints.length > 6 || !rawMints.every((m) => isValidSolanaAddress(m))) {
-          return jsonRes({ error: "Provide 1-6 valid Solana SPL mint addresses in `mints` array." }, 400);
+        const rawMints = body.mints;
+        if (rawMints.length === 0 || rawMints.length > 2
+          || !rawMints.every((m) => typeof m === "string" && isValidSolanaAddress(m.trim()))) {
+          return jsonRes({ error: "Provide 1-2 valid Solana SPL mint addresses in `mints` array." }, 400);
         }
-        const results = await Promise.all(
-          rawMints.map((mint) =>
-            executeTokenAudit(mint, env, origin)
-              .then((a) => ({
-                mint,
-                symbol: a.token.symbol,
-                name: a.token.name,
-                priceUsd: a.token.priceUsd,
-                reserveUsd: resolveReserveUsd(a.primaryPool),
-                score: a.risk.score,
-                grade: a.risk.grade,
-                verdict: a.risk.verdict,
-                failClosed: a.risk.failClosed,
-                mintRevoked: a.onchain?.found ? a.onchain.mintAuthorityRevoked : null,
-                freezeRevoked: a.onchain?.found ? a.onchain.freezeAuthorityRevoked : null,
-                holderCheckStatus: a.onchain?.holderCheckStatus || "UNAVAILABLE",
-                nonLpTop10OwnersPct: a.onchain?.nonLpTop10OwnersPct ?? null,
-                lpVaultsExcludedCount: a.onchain?.lpVaultProofs?.length ?? 0,
-                evidenceSha256: a.evidenceBundle?.evidenceSha256 || null,
-                evidenceBundle: a.evidenceBundle,
-              }))
-              .catch((e) => ({ mint, error: String(e?.message || e), ...e?.details }))
-          )
+        const mints = rawMints.map((m) => m.trim());
+        const uniqueMints = [...new Set(mints)];
+        const checkStaleness = await createObservedMintSlotChecker(env);
+        // Market lookups use up to five fetches per mint, including the token detail fallback.
+        const rpcRequestBudget = { remaining: 49 - 5 * uniqueMints.length };
+        const audits = await mapWithConcurrency(uniqueMints, 2, (mint) =>
+          executeTokenAudit(mint, env, origin, { rpcRequestBudget })
+            .catch((e) => ({ mint, error: String(e?.message || e), ...e?.details }))
         );
+        await refreshSupersededMintResults(audits, checkStaleness);
+        const byMint = new Map(uniqueMints.map((mint, index) => {
+          const audit = audits[index];
+          if (audit.error !== undefined) {
+            return [mint, {
+              ...audit,
+              mint,
+              verdict: audit.verdict ?? "UNKNOWN",
+              score: audit.risk?.score ?? null,
+              grade: audit.risk?.grade ?? null,
+              failClosed: true,
+            }];
+          }
+          if (!audit.risk) return [mint, audit];
+          return [mint, {
+            mint,
+            symbol: audit.token.symbol,
+            name: audit.token.name,
+            priceUsd: audit.token.priceUsd,
+            reserveUsd: resolveReserveUsd(audit.primaryPool),
+            score: audit.risk.score,
+            grade: audit.risk.grade,
+            verdict: audit.risk.verdict,
+            failClosed: audit.risk.failClosed,
+            mintRevoked: audit.onchain?.found ? audit.onchain.mintAuthorityRevoked : null,
+            freezeRevoked: audit.onchain?.found ? audit.onchain.freezeAuthorityRevoked : null,
+            holderCheckStatus: audit.onchain?.holderCheckStatus || "UNAVAILABLE",
+            nonLpTop10OwnersPct: audit.onchain?.nonLpTop10OwnersPct ?? null,
+            lpVaultsExcludedCount: audit.onchain?.lpVaultProofs?.length ?? 0,
+            evidenceSha256: audit.evidenceBundle?.evidenceSha256 || null,
+            evidenceBundle: audit.evidenceBundle,
+          }];
+        }));
+        const results = mints.map((mint) => structuredClone(byMint.get(mint)));
         return jsonRes({
           count: results.length,
           ownershipDisclosure: OWNERSHIP_DISCLOSURE,
@@ -226,43 +263,48 @@ export default {
       }
 
       // 3. Spec-Compliant Solana Mainnet Action / Blink: GET metadata + POST unsigned SPL Memo v2 TX
-      if (path === "/api/actions/guard") {
+      if (path === "/api/actions/guard" && (request.method === "GET" || request.method === "POST")) {
         const mint = (url.searchParams.get("mint") || DEFAULT_MINT).trim();
         if (!isValidSolanaAddress(mint)) {
           return jsonRes({ message: "Invalid Solana SPL mint address" }, 400, SOLANA_ACTIONS_HEADERS);
         }
-        const audit = await executeTokenAudit(mint, env, origin);
-
-        if (request.method === "GET") {
-          const reserveVal = resolveReserveUsd(audit.primaryPool);
-          const liqLabel = reserveVal !== null && reserveVal !== undefined ? `$${Math.round(reserveVal).toLocaleString("en-US")}` : "Unavailable";
-          const safeSwapLabel = audit.risk.maxSafeTradeUsd !== null ? `$${audit.risk.maxSafeTradeUsd}` : "Unavailable";
-          const top10Label = audit.onchain?.nonLpTop10OwnersPct != null
-            ? `${audit.onchain.nonLpTop10OwnersPct}%${audit.onchain.nonLpTop10OwnersPctIsLowerBound ? " (sampled lower bound)" : ""}`
-            : "Unverified";
-          return jsonRes(
-            {
-              type: "action",
-              icon: `${origin}/icon.svg`,
-              title: `SolTail Guard: ${audit.token.symbol} — ${audit.risk.score}/100 (${audit.risk.verdict})`,
-              description: `Fail-closed Solana Mainnet RPC + CoinGecko Audit for ${audit.token.name} (${mint.slice(0, 6)}...${mint.slice(-4)}). Liquidity: ${liqLabel} | Non-LP Top-10: ${top10Label} | Max Safe Swap: ${safeSwapLabel} | Mint Revoked: ${audit.onchain?.found ? (audit.onchain.mintAuthorityRevoked ? "Yes" : "No") : "Unverified"} | Freeze Revoked: ${audit.onchain?.found ? (audit.onchain.freezeAuthorityRevoked ? "Yes" : "No") : "Unverified"}. Returns an unsigned Solana Mainnet SPL Memo v2 transaction (zero funds transferred). ${OWNERSHIP_DISCLOSURE} Data provided by CoinGecko.`,
-              label: `Attest ${audit.token.symbol} Audit (${audit.risk.verdict})`,
-              links: {
-                actions: [
-                  {
-                    type: "transaction",
-                    label: `Build Mainnet Audit Memo (${audit.risk.grade})`,
-                    href: `${origin}/api/actions/guard?mint=${encodeURIComponent(mint)}`,
-                  },
-                ],
+        return await withObservedMintSlotPin(mint, env, async () => {
+          if (request.method === "GET") {
+            let audit = await executeTokenAudit(mint, env, origin);
+            const staleness = await checkObservedMintSlotStaleness(mint, audit.onchain?.slot, env);
+            if (shouldDowngradeMintResult(audit, staleness)) {
+              audit = await rebuildSupersededMintResult(audit, staleness);
+            }
+            const reserveVal = resolveReserveUsd(audit.primaryPool);
+            const liqLabel = reserveVal !== null && reserveVal !== undefined ? `$${Math.round(reserveVal).toLocaleString("en-US")}` : "Unavailable";
+            const safeSwapLabel = audit.risk.maxSafeTradeUsd !== null
+              ? `$${audit.risk.maxSafeTradeUsd}`
+              : isConstantProductPool(audit.primaryPool) ? "Unavailable" : "Unverified / Quote Required";
+            const top10Label = audit.onchain?.nonLpTop10OwnersPct != null
+              ? `${audit.onchain.nonLpTop10OwnersPct}%${audit.onchain.nonLpTop10OwnersPctIsLowerBound ? " (sampled lower bound)" : ""}`
+              : "Unverified";
+            return jsonRes(
+              {
+                type: "action",
+                icon: `${origin}/icon.svg`,
+                title: `SolTail Guard: ${audit.token.symbol} — ${audit.risk.score}/100 (${audit.risk.verdict})`,
+                description: `Fail-closed Solana Mainnet RPC + CoinGecko Audit for ${audit.token.name} (${mint.slice(0, 6)}...${mint.slice(-4)}). Liquidity: ${liqLabel} | Non-LP Top-10: ${top10Label} | Max Safe Swap: ${safeSwapLabel} | Mint Revoked: ${audit.onchain?.found ? (audit.onchain.mintAuthorityRevoked ? "Yes" : "No") : "Unverified"} | Freeze Revoked: ${audit.onchain?.found ? (audit.onchain.freezeAuthorityRevoked ? "Yes" : "No") : "Unverified"}. Returns an unsigned Solana Mainnet SPL Memo v2 transaction (zero funds transferred). ${OWNERSHIP_DISCLOSURE} Data provided by CoinGecko.`,
+                label: `Attest ${audit.token.symbol} Audit (${audit.risk.verdict})`,
+                links: {
+                  actions: [
+                    {
+                      type: "transaction",
+                      label: `Build Mainnet Audit Memo (${audit.risk.grade})`,
+                      href: `${origin}/api/actions/guard?mint=${encodeURIComponent(mint)}`,
+                    },
+                  ],
+                },
               },
-            },
-            200,
-            SOLANA_ACTIONS_HEADERS
-          );
-        }
+              200,
+              SOLANA_ACTIONS_HEADERS
+            );
+          }
 
-        if (request.method === "POST") {
           const body = await request.json().catch(() => null);
           if (!body || typeof body !== "object" || Array.isArray(body)) {
             return jsonRes({ message: "Expected JSON body with Solana signer 'account'" }, 400, SOLANA_ACTIONS_HEADERS);
@@ -271,25 +313,41 @@ export default {
           if (!isValidSolanaAddress(account)) {
             return jsonRes({ message: "Missing or invalid Solana signer 'account' in POST body" }, 400, SOLANA_ACTIONS_HEADERS);
           }
-          const memoText = buildGuardMemoText(audit);
-          const built = await buildVerifiedMainnetAttestationTx({
-            feePayerBase58: account,
-            memoText,
-            simulate: false,
-            env,
-          });
+          let audit = await executeTokenAudit(mint, env, origin, { throwOnRpcError: true, throwOnHolderError: false });
+          let supersededDuringPreparation = false;
+          let built;
+          try {
+            built = await buildVerifiedMainnetAttestationTx({
+              feePayerBase58: account,
+              prepareMemoText: async () => {
+                const staleness = await checkObservedMintSlotStaleness(mint, audit.onchain?.slot, env);
+                if (shouldDowngradeMintResult(audit, staleness)) {
+                  audit = await rebuildSupersededMintResult(audit, staleness);
+                  supersededDuringPreparation = true;
+                }
+                return buildGuardMemoText(audit);
+              },
+              simulate: false,
+              env,
+            });
+          } catch (err) {
+            return errorResponse(err, SOLANA_ACTIONS_HEADERS, confirmedActionRisk(audit));
+          }
           return jsonRes(
             {
               transaction: built.transactionBase64,
               memoText: built.memoText,
+              verdict: audit.risk.verdict,
               evidenceSha256: audit.evidenceBundle.evidenceSha256,
               network: built.network,
-              message: `Unsigned Solana Mainnet transaction built for ${audit.token.symbol} (${audit.risk.score}/100 ${audit.risk.verdict}). Sign and submit in your wallet to attest this SHA-256 evidence digest via SPL Memo v2. Zero funds transferred.`,
+              message: (supersededDuringPreparation
+                ? "Mint snapshot superseded during transaction preparation; verdict downgraded to UNKNOWN. "
+                : "") + `Unsigned Solana Mainnet transaction built for ${audit.token.symbol} (${audit.risk.score}/100 ${audit.risk.verdict}). Sign and submit in your wallet to attest this SHA-256 evidence digest via SPL Memo v2. Zero funds transferred.`,
             },
             200,
             SOLANA_ACTIONS_HEADERS
           );
-        }
+        });
       }
 
       // Live Solana Mainnet simulation verifier (proves pure-JS Blink TX executes cleanly on Mainnet!)
@@ -302,38 +360,66 @@ export default {
         if (!isValidSolanaAddress(account)) {
           return jsonRes({ error: "Invalid Solana account address" }, 400);
         }
-        const audit = await executeTokenAudit(mint, env, origin);
-        const memoText = buildGuardMemoText(audit);
-        const built = await buildVerifiedMainnetAttestationTx({
-          feePayerBase58: account,
-          memoText,
-          simulate: true,
-          env,
-        });
-        if (!built.simulation || built.simulation.err !== null) {
-          return jsonRes(
-            {
-              ok: false,
-              error: "Solana Mainnet simulation returned an error",
-              simulation: built.simulation,
-            },
-            503
-          );
-        }
-        return jsonRes({
-          ok: true,
-          network: built.network,
-          caip2: built.caip2,
-          mint,
-          symbol: audit.token.symbol,
-          score: audit.risk.score,
-          grade: audit.risk.grade,
-          verdict: audit.risk.verdict,
-          evidenceSha256: audit.evidenceBundle.evidenceSha256,
-          blinkActionUrl: `${origin}/api/actions/guard?mint=${encodeURIComponent(mint)}`,
-          mainnetTransaction: built,
-          ownershipDisclosure: OWNERSHIP_DISCLOSURE,
-          attribution: COINGECKO_ATTRIBUTION,
+        return await withObservedMintSlotPin(mint, env, async () => {
+          let audit = await executeTokenAudit(mint, env, origin, { throwOnRpcError: true, throwOnHolderError: false });
+          let built;
+          try {
+            built = await buildVerifiedMainnetAttestationTx({
+              feePayerBase58: account,
+              prepareMemoText: async () => {
+                const staleness = await checkObservedMintSlotStaleness(mint, audit.onchain?.slot, env);
+                if (shouldDowngradeMintResult(audit, staleness)) {
+                  audit = await rebuildSupersededMintResult(audit, staleness);
+                }
+                return buildGuardMemoText(audit);
+              },
+              simulate: true,
+              env,
+            });
+          } catch (err) {
+            return errorResponse(err, {}, confirmedActionRisk(audit));
+          }
+          const postSimStaleness = await checkObservedMintSlotStaleness(mint, audit.onchain?.slot, env);
+          if (shouldDowngradeMintResult(audit, postSimStaleness)) {
+            audit = await rebuildSupersededMintResult(audit, postSimStaleness);
+            const memoText = buildGuardMemoText(audit);
+            Object.assign(built, buildUnsignedMemoTransaction({
+              feePayerBase58: account,
+              recentBlockhashBase58: built.recentBlockhash,
+              memoText,
+            }), {
+              simulation: {
+                ok: false,
+                slotSuperseded: true,
+                reason: "Mint snapshot superseded during transaction simulation",
+              },
+            });
+          } else if (!built.simulation || built.simulation.err !== null) {
+            return jsonRes(
+              {
+                ok: false,
+                error: "Solana Mainnet simulation returned an error",
+                simulation: built.simulation,
+                ...confirmedActionRisk(audit),
+              },
+              503
+            );
+          }
+          return jsonRes({
+            ok: built.simulation.ok,
+            network: built.network,
+            caip2: built.caip2,
+            mint,
+            symbol: audit.token.symbol,
+            score: audit.risk.score,
+            grade: audit.risk.grade,
+            verdict: audit.risk.verdict,
+            evidenceSha256: audit.evidenceBundle.evidenceSha256,
+            blinkActionUrl: `${origin}/api/actions/guard?mint=${encodeURIComponent(mint)}`,
+            mainnetTransaction: built,
+            ownershipDisclosure: OWNERSHIP_DISCLOSURE,
+            attribution: COINGECKO_ATTRIBUTION,
+          });
         });
       }
 
@@ -439,18 +525,15 @@ export default {
         }
         const tradeUsd = parseFloatParam(url.searchParams.get("tradeUsd"), 1000, 0, 1e10, "tradeUsd", { strictMin: true });
         const maxSlip = parseFloatParam(url.searchParams.get("maxSlippagePct"), 2.0, 0, 50, "maxSlippagePct", { strictMin: true });
-        const audit = await executeSwapAudit(mint, env, origin);
-        const guardrail = simulateSwapGuardrail({
-          tradeUsd,
-          audit,
-          maxAllowedSlippagePct: maxSlip,
-        });
+        const { audit, guardrail } = await executeSwapSimulation(
+          mint, { tradeUsd, maxAllowedSlippagePct: maxSlip }, env, origin
+        );
         return jsonRes({
           mint,
           symbol: audit.token.symbol,
           riskScore: audit.risk.score,
-          riskGrade: audit.risk.grade,
-          verdict: audit.risk.verdict,
+          riskGrade: guardrail.slotSuperseded === true && audit.risk.verdict !== "DANGER" ? "UNVERIFIED" : audit.risk.grade,
+          verdict: guardrail.slotSuperseded === true ? guardrail.riskVerdict : audit.risk.verdict,
           failClosed: guardrail.failClosed,
           guardrail,
           evidenceBundle: audit.evidenceBundle,

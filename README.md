@@ -62,6 +62,7 @@ SolTail Guardian uses live CoinGecko endpoints with per-hostname RFC 9110 `Retry
   - Detects active `mintAuthority`, `freezeAuthority`, Token-2022 `permanentDelegate`, `defaultAccountState: frozen`, and `transferHook`.
   - Runs 3-step holder verification: `getTokenLargestAccounts` -> `getMultipleAccounts` (`jsonParsed`) -> `getMultipleAccounts` (`dataSlice: 0,0` program owner proof).
   - Scans both SPL Token and Token-2022 accounts for read-only wallet exposure auditing.
+- **Jupiter Quote API:** `GET /api/simulate` and MCP `simulate_swap_guardrail` request an exact-input USDC quote for the target token when the primary pool is CLMM/DLMM or its constant-product model is unverified. The guardrail reports `JUPITER_EXECUTABLE_QUOTE`, route labels, quote slot, and estimated price impact in basis points. The quote covers Jupiter's chosen route, which may span multiple pools. Without a valid quote, the concentrated-liquidity guardrail fails closed. An `UNKNOWN` token still requires manual review, even with a quote. Suggested slices require a fresh quote before execution.
 - **Solana Actions / Blinks v2.1.3 (Mainnet CAIP-2 `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`):**
   - `/actions.json`, `GET /api/actions/guard` (`LinkedAction.type = "transaction"`), `POST /api/actions/guard` returning an unsigned Solana Mainnet SPL Memo v2 transaction anchoring `SOLTAIL_GUARD_V2|...|sha256=<64-hex>` (zero funds transferred).
   - `GET /api/actions/simulate` verifies live Mainnet `simulateTransaction` with strict `Object.hasOwn(value, "err") && value.err === null`.

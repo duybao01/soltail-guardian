@@ -18,11 +18,14 @@ import {
   getTokenTopHolders,
   parseObservedNumber,
 } from "./coingecko.mjs";
-import { inspectSolanaMintOnChain, inspectSolanaWalletHoldings, isValidSolanaAddress } from "./solana.mjs";
+import { checkObservedMintSlotStaleness, createObservedMintSlotChecker, inspectSolanaMintOnChain, inspectSolanaWalletHoldings, isValidSolanaAddress, withObservedMintSlotPin } from "./solana.mjs";
+import { fetchJupiterSwapQuote, isValidContextSlot, MAX_QUOTE_SLOT_SKEW, USDC_MINT } from "./jupiter.mjs";
 import {
   OWNERSHIP_DISCLOSURE,
   canonicalizeJson,
   analyzePoolOrderflowForensics,
+  floorUsdcAtomic,
+  isConstantProductPool,
   resolveReserveUsd,
   runAutonomousPolicyTriage,
   scoreTokenRisk,
@@ -43,7 +46,7 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {
         mode: { type: "string", enum: ["trending", "new"], default: "trending", description: "trending or newly created Solana pools" },
-        limit: { type: "number", minimum: 1, maximum: 10, default: 6, description: "Number of pools to audit in parallel (1..10)" },
+        limit: { type: "number", minimum: 1, maximum: 10, default: 6, description: "Number of pools to audit (1..10)" },
       },
     },
   },
@@ -62,7 +65,7 @@ export const MCP_TOOLS = [
   {
     name: "autonomous_watchlist_triage",
     description:
-      "Runs SolTail Guardian's fail-closed autonomous policy loop over live Solana long-tail pools and outputs a PASS / WATCH / REJECT execution ledger backed by hashed per-token evidence bundles.",
+      "Runs SolTail Guardian's fail-closed autonomous policy loop over live Solana long-tail pools and outputs a PASS / WATCH / REVIEW / REJECT execution ledger backed by hashed per-token evidence bundles.",
     inputSchema: {
       type: "object",
       properties: {
@@ -78,7 +81,7 @@ export const MCP_TOOLS = [
   {
     name: "simulate_swap_guardrail",
     description:
-      "Simulates constant-product AMM price impact and fail-closed safety guardrails for a proposed USD trade size against a live Solana SPL token's deepest CoinGecko pool, returning EXECUTE, SPLIT_ORDERS, REQUIRE_MANUAL_REVIEW, or ABORT plus full evidenceBundle.",
+      "Estimates price impact for a proposed USD trade using a verified constant-product pool model or a live Jupiter route quote. Returns EXECUTE, SPLIT_ORDERS, REQUIRE_MANUAL_REVIEW, or ABORT plus the token audit evidenceBundle.",
     inputSchema: {
       type: "object",
       required: ["mint", "tradeUsd"],
@@ -241,6 +244,19 @@ export async function buildEvidenceBundle({
   };
 }
 
+export async function mapWithConcurrency(items, limit, fn) {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError("Concurrency limit must be a positive integer");
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await fn(items[index], index);
+    }
+  }));
+  return results;
+}
+
 export async function executeScan(mode = "trending", limit = 6, env = {}) {
   if (mode !== "trending" && mode !== "new") {
     throw new UpstreamError("Invalid mode: expected 'trending' or 'new'", { status: 400, code: "INVALID_PARAM" });
@@ -252,15 +268,20 @@ export async function executeScan(mode = "trending", limit = 6, env = {}) {
 
   const checkedAt = new Date().toISOString();
   const poolRes = await getSolanaLongTailPools(mode, parsedLimit, env);
+  const rpcRequestBudget = { remaining: 48 };
+  // A successful public fallback may follow a failed CoinGecko request.
+  if (poolRes.source === "coingecko-onchain-public-fallback") rpcRequestBudget.remaining--;
   const { proKeyMissing } = buildConfig(env);
 
-  const audited = await Promise.all(
-    poolRes.pools.map(async (pool) => {
-      const onchain = pool.baseMint && isValidSolanaAddress(pool.baseMint)
-        ? await inspectSolanaMintOnChain(pool.baseMint, env).catch((err) => ({
+  const checkStaleness = await createObservedMintSlotChecker(env);
+  const audited = await mapWithConcurrency(poolRes.pools, 2, (pool) => {
+    const mint = pool.baseMint || "";
+    return withObservedMintSlotPin(mint, env, async () => {
+      let onchain = isValidSolanaAddress(mint)
+        ? await inspectSolanaMintOnChain(mint, env, { rpcRequestBudget }).catch((err) => ({
             found: false,
             isMintAccount: null,
-            mint: pool.baseMint,
+            mint,
             holderCheckStatus: "UNAVAILABLE",
             holderCheckError: err.message,
             error: err.message,
@@ -268,16 +289,21 @@ export async function executeScan(mode = "trending", limit = 6, env = {}) {
         : {
             found: false,
             isMintAccount: false,
-            mint: pool.baseMint || "",
+            mint,
             holderCheckStatus: "UNAVAILABLE",
             holderCheckError: "Missing or invalid base mint address",
             error: "Missing or invalid base mint address",
           };
       const holdersChart7d = proKeyMissing ? await getTokenHoldersChart(pool.baseMint, 7, env) : null;
-      const risk = scoreTokenRisk({ pool, onchain, holdersChart7d });
+      let risk = scoreTokenRisk({ pool, onchain, holdersChart7d });
+      const staleness = checkStaleness(mint, onchain.slot);
+      if (staleness.stale && onchain.found && risk.verdict !== "DANGER") {
+        onchain = supersedeMintSnapshot(onchain, staleness);
+        risk = scoreTokenRisk({ pool, onchain, holdersChart7d });
+      }
       const evidenceBundle = await buildEvidenceBundle({
         checkedAt,
-        mint: pool.baseMint || "",
+        mint,
         symbol: pool.baseSymbol,
         coingeckoTier: poolRes.tier,
         coingeckoEndpoints: [poolRes.endpoint],
@@ -286,9 +312,12 @@ export async function executeScan(mode = "trending", limit = 6, env = {}) {
         onchain,
         risk,
       });
-      return { pool, onchain, risk, evidenceBundle };
-    })
-  );
+      const item = { pool, onchain, risk, evidenceBundle, holdersChart7d };
+      const afterHash = checkStaleness(mint, onchain.slot);
+      return shouldDowngradeMintResult(item, afterHash) ? rebuildSupersededMintResult(item, afterHash) : item;
+    });
+  });
+  await refreshSupersededMintResults(audited, checkStaleness);
 
   return {
     checkedAt,
@@ -296,7 +325,7 @@ export async function executeScan(mode = "trending", limit = 6, env = {}) {
     coingeckoTier: poolRes.tier,
     mode,
     count: audited.length,
-    items: audited,
+    items: audited.map(({ holdersChart7d, ...item }) => item),
     ownershipDisclosure: OWNERSHIP_DISCLOSURE,
     attribution: COINGECKO_ATTRIBUTION,
   };
@@ -310,55 +339,137 @@ function swapUpstreamFailure(rationale = "Upstream data is unavailable; liquidit
   };
 }
 
+function supersedeMintSnapshot(onchain, { latestSlot }) {
+  return {
+    ...onchain,
+    holderCheckStatus: "UNAVAILABLE",
+    holderCheckError: `Mint snapshot slot ${onchain.slot} superseded by newer observed slot ${latestSlot ?? "evicted watermark"}`,
+    rawTop10AccountsPct: null,
+    ownerGroupedTop10Pct: null,
+    nonLpTop10OwnersPct: null,
+    nonLpTop1OwnerPct: null,
+    top10HoldersPct: null,
+    top1HolderPct: null,
+    top1OwnerPct: null,
+    ownerGroupedTopHolders: [],
+    largestHolders: [],
+    lpVaultProofs: [],
+    lpVaultSupplyPct: null,
+    holderCoverageComplete: false,
+    holderSampleTruncated: false,
+    nonLpTop10OwnersPctIsLowerBound: false,
+    nonLpTop10OwnersUpperBoundPct: null,
+    maxPossibleNonLpTop10Pct: null,
+    slotSuperseded: true,
+    latestObservedMintSlot: latestSlot,
+  };
+}
+
+export function shouldDowngradeMintResult(result, staleness) {
+  return staleness.stale && result.risk.verdict !== "DANGER" && !result.onchain.slotSuperseded;
+}
+
+export async function rebuildSupersededMintResult(result, staleness) {
+  const { checkedAt, mint, symbol, coingeckoTier, coingeckoEndpoints } = result.evidenceBundle;
+  const { token, tokenInfo, coingeckoTopHolders, holdersChart7d } = result;
+  const primaryPool = result.pool ?? result.primaryPool;
+  const onchain = supersedeMintSnapshot(result.onchain, staleness);
+  const risk = scoreTokenRisk({ pool: primaryPool, token, onchain, holdersChart7d });
+  const evidenceBundle = await buildEvidenceBundle({
+    checkedAt, mint, symbol, coingeckoTier, coingeckoEndpoints,
+    primaryPool, token, tokenInfo, coingeckoTopHolders, holdersChart7d, onchain, risk,
+  });
+  return { ...result, onchain, risk, evidenceBundle };
+}
+
+export async function refreshSupersededMintResults(results, checkStaleness) {
+  // Recheck the whole response after hashing, which can yield to another observation.
+  while (true) {
+    const replacements = [];
+    for (const [index, result] of results.entries()) {
+      if (!result.evidenceBundle) continue;
+      const staleness = checkStaleness(result.evidenceBundle.mint, result.onchain?.slot);
+      if (shouldDowngradeMintResult(result, staleness)) {
+        replacements.push(rebuildSupersededMintResult(result, staleness).then((updated) => {
+          results[index] = updated;
+        }));
+      }
+    }
+    if (!replacements.length) return;
+    await Promise.all(replacements);
+  }
+}
+
 export async function executeTokenAudit(
   mint,
   env = {},
   origin = "https://soltail-guardian.tranduybaocloud2026.workers.dev",
-  { throwOnRpcError = false } = {}
+  { throwOnRpcError = false, rpcRequestBudget } = {}
 ) {
   const cleanMint = String(mint || "").trim();
   if (!isValidSolanaAddress(cleanMint)) {
     throw new UpstreamError("Invalid Solana SPL mint address", { status: 400, code: "INVALID_ADDRESS" });
   }
 
-  const checkedAt = new Date().toISOString();
-  const cfg = buildConfig(env);
+  return await withObservedMintSlotPin(cleanMint, env, async () => {
+    const checkedAt = new Date().toISOString();
+    const cfg = buildConfig(env);
 
-  const [cgRes, onchain, tokenInfo, coingeckoTopHolders, holdersChart7d] = await Promise.all([
-    getSolanaTokenDetail(cleanMint, env).catch((err) => {
-      if (err?.status === 404) {
-        return {
-          source: "coingecko-onchain-not-indexed",
-          tier: cfg.tier,
-          endpoint: "/onchain/networks/solana/tokens/{mint}?include=top_pools",
-          marketDataStatus: "UNAVAILABLE",
-          token: {
-            mint: cleanMint,
-            name: "Unindexed SPL Mint",
-            symbol: "UNKNOWN",
-            decimals: null,
-            imageUrl: null,
-            coingeckoCoinId: null,
-            priceUsd: null,
-            fdvUsd: null,
-            marketCapUsd: null,
-            totalReserveUsd: null,
-            volume24hUsd: null,
-            gtScore: null,
-          },
-          topPools: [],
-          attribution: COINGECKO_ATTRIBUTION,
-        };
-      }
-      if (err instanceof UpstreamError) {
-        err.details = swapUpstreamFailure(`CoinGecko token detail is unavailable (HTTP ${err.status}); liquidity and trade safety could not be verified.`);
+    const [cgResult, mintResult, ...intelResults] = await Promise.allSettled([
+      getSolanaTokenDetail(cleanMint, env).catch((err) => {
+        if (err?.status === 404) {
+          return {
+            source: "coingecko-onchain-not-indexed",
+            tier: cfg.tier,
+            endpoint: "/onchain/networks/solana/tokens/{mint}?include=top_pools",
+            marketDataStatus: "UNAVAILABLE",
+            token: {
+              mint: cleanMint,
+              name: "Unindexed SPL Mint",
+              symbol: "UNKNOWN",
+              decimals: null,
+              imageUrl: null,
+              coingeckoCoinId: null,
+              priceUsd: null,
+              fdvUsd: null,
+              marketCapUsd: null,
+              totalReserveUsd: null,
+              volume24hUsd: null,
+              gtScore: null,
+            },
+            topPools: [],
+            attribution: COINGECKO_ATTRIBUTION,
+          };
+        }
+        throw err;
+      }),
+      inspectSolanaMintOnChain(cleanMint, env, { rpcRequestBudget }),
+      getTokenOnchainInfo(cleanMint, env),
+      getTokenTopHolders(cleanMint, env),
+      getTokenHoldersChart(cleanMint, 7, env),
+    ]);
+
+    if (cgResult.status === "rejected") {
+      const cgErr = cgResult.reason;
+      const err = cgErr instanceof UpstreamError ? cgErr : new UpstreamError(String(cgErr?.message || cgErr), {
+        status: 503, code: "UPSTREAM_UNAVAILABLE", provider: "CoinGecko",
+      });
+      err.details = swapUpstreamFailure(`CoinGecko token detail is unavailable (HTTP ${err.status}); liquidity and trade safety could not be verified.`);
+      if (mintResult.status === "fulfilled" && mintResult.value?.found) {
+        const onchainRisk = scoreTokenRisk({ onchain: mintResult.value });
+        if (onchainRisk.verdict === "DANGER") {
+          Object.assign(err.details, { verdict: "DANGER", risk: onchainRisk, onchain: mintResult.value });
+          err.details.guardrail.riskVerdict = "DANGER";
+        }
       }
       throw err;
-    }),
-    inspectSolanaMintOnChain(cleanMint, env, { throwOnHolderError: throwOnRpcError }).catch((err) => {
-      if (throwOnRpcError) throw err;
-      const error = String(err?.message || err);
-      return {
+    }
+    const cgRes = cgResult.value;
+    let mintSnapshot = mintResult.value;
+    if (mintResult.status === "rejected") {
+      if (throwOnRpcError) throw mintResult.reason;
+      const error = String(mintResult.reason?.message || mintResult.reason);
+      mintSnapshot = {
         found: false,
         isMintAccount: null,
         mint: cleanMint,
@@ -366,64 +477,86 @@ export async function executeTokenAudit(
         holderCheckError: error,
         error,
       };
-    }),
-    getTokenOnchainInfo(cleanMint, env),
-    getTokenTopHolders(cleanMint, env),
-    getTokenHoldersChart(cleanMint, 7, env),
-  ]);
+    }
+    const [tokenInfo, coingeckoTopHolders, holdersChart7d] = intelResults.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
 
-  const primaryPool = cgRes.topPools[0]?.poolAddress ? cgRes.topPools[0] : null;
-  const risk = scoreTokenRisk({ pool: primaryPool, token: cgRes.token, onchain, holdersChart7d });
-  const blinkUrl = `${origin}/api/actions/guard?mint=${encodeURIComponent(cleanMint)}`;
+    const staleness = await checkObservedMintSlotStaleness(cleanMint, mintSnapshot.slot, env);
+    let onchain = mintSnapshot;
+    const primaryPool = cgRes.topPools[0]?.poolAddress ? cgRes.topPools[0] : null;
+    let risk = scoreTokenRisk({ pool: primaryPool, token: cgRes.token, onchain, holdersChart7d });
+    if (throwOnRpcError && mintSnapshot.holderReadError && risk.verdict !== "DANGER") {
+      throw mintSnapshot.holderReadError;
+    }
+    const canSupersede = onchain.found && risk.verdict !== "DANGER";
+    if (canSupersede && staleness.stale) {
+      onchain = supersedeMintSnapshot(mintSnapshot, staleness);
+      risk = scoreTokenRisk({ pool: primaryPool, token: cgRes.token, onchain, holdersChart7d });
+    }
+    const blinkUrl = `${origin}/api/actions/guard?mint=${encodeURIComponent(cleanMint)}`;
 
-  const coingeckoEndpoints = [
-    cgRes.endpoint,
-    tokenInfo.endpoint,
-    coingeckoTopHolders.endpoint,
-    holdersChart7d.endpoint,
-  ].filter(Boolean);
+    const coingeckoEndpoints = [
+      cgRes.endpoint,
+      tokenInfo.endpoint,
+      coingeckoTopHolders.endpoint,
+      holdersChart7d.endpoint,
+    ].filter(Boolean);
 
-  const evidenceBundle = await buildEvidenceBundle({
-    checkedAt,
-    mint: cleanMint,
-    symbol: cgRes.token.symbol,
-    coingeckoTier: cgRes.tier || cfg.tier,
-    coingeckoEndpoints,
-    primaryPool,
-    token: cgRes.token,
-    tokenInfo,
-    coingeckoTopHolders,
-    holdersChart7d,
-    onchain,
-    risk,
+    const buildAuditEvidence = () => buildEvidenceBundle({
+      checkedAt,
+      mint: cleanMint,
+      symbol: cgRes.token.symbol,
+      coingeckoTier: cgRes.tier || cfg.tier,
+      coingeckoEndpoints,
+      primaryPool,
+      token: cgRes.token,
+      tokenInfo,
+      coingeckoTopHolders,
+      holdersChart7d,
+      onchain,
+      risk,
+    });
+
+    let evidenceBundle = await buildAuditEvidence();
+    if (canSupersede && !staleness.stale) {
+      // Evidence hashing yields while another request can observe a newer mint slot.
+      const afterHash = await checkObservedMintSlotStaleness(cleanMint, mintSnapshot.slot, env);
+      if (afterHash.stale) {
+        onchain = supersedeMintSnapshot(mintSnapshot, afterHash);
+        risk = scoreTokenRisk({ pool: primaryPool, token: cgRes.token, onchain, holdersChart7d });
+        evidenceBundle = await buildAuditEvidence();
+      }
+    }
+
+    return {
+      checkedAt,
+      source: cgRes.source,
+      marketDataStatus: cgRes.marketDataStatus || "AVAILABLE",
+      token: {
+        ...cgRes.token,
+        gtScore: tokenInfo?.gtScore ?? cgRes.token.gtScore ?? null,
+      },
+      tokenInfo,
+      coingeckoTopHolders,
+      holdersChart7d,
+      holderChartStatus: holdersChart7d.holderChartStatus,
+      holderChartError: holdersChart7d.holderChartError,
+      primaryPool,
+      topPools: cgRes.topPools.slice(0, 5),
+      onchain,
+      risk,
+      evidenceBundle,
+      solanaBlink: {
+        network: "solana-mainnet-beta",
+        actionUrl: blinkUrl,
+        dialToPreview: `https://dial.to/?action=solana-action:${encodeURIComponent(blinkUrl)}`,
+      },
+      ownershipDisclosure: OWNERSHIP_DISCLOSURE,
+      attribution: COINGECKO_ATTRIBUTION,
+    };
   });
-
-  return {
-    checkedAt,
-    source: cgRes.source,
-    marketDataStatus: cgRes.marketDataStatus || "AVAILABLE",
-    token: {
-      ...cgRes.token,
-      gtScore: tokenInfo?.gtScore ?? cgRes.token.gtScore ?? null,
-    },
-    tokenInfo,
-    coingeckoTopHolders,
-    holdersChart7d,
-    holderChartStatus: holdersChart7d.holderChartStatus,
-    holderChartError: holdersChart7d.holderChartError,
-    primaryPool,
-    topPools: cgRes.topPools.slice(0, 5),
-    onchain,
-    risk,
-    evidenceBundle,
-    solanaBlink: {
-      network: "solana-mainnet-beta",
-      actionUrl: blinkUrl,
-      dialToPreview: `https://dial.to/?action=solana-action:${encodeURIComponent(blinkUrl)}`,
-    },
-    ownershipDisclosure: OWNERSHIP_DISCLOSURE,
-    attribution: COINGECKO_ATTRIBUTION,
-  };
 }
 
 export async function executeSwapAudit(mint, env, origin) {
@@ -435,6 +568,69 @@ export async function executeSwapAudit(mint, env, origin) {
     failure.details = { ...swapUpstreamFailure(), ...failure.details };
     throw failure;
   }
+}
+
+export async function executeSwapGuardrail({ audit, tradeUsd, maxAllowedSlippagePct = 2.0, env = {} }) {
+  const outputMint = audit.token?.mint;
+  const maxSlip = parseObservedNumber(maxAllowedSlippagePct);
+  const slippageBps = Math.floor(maxSlip * 100);
+  let jupiterQuote = null;
+  let jupiterQuoteError;
+  if (slippageBps >= 1 && maxSlip <= 50 && tradeUsd > 0
+    && audit.onchain?.mintPaused !== true && audit.onchain?.nonTransferable !== true
+    && !isConstantProductPool(audit.primaryPool) && isValidSolanaAddress(outputMint) && outputMint !== USDC_MINT) {
+    try {
+      jupiterQuote = await fetchJupiterSwapQuote({
+        inputMint: USDC_MINT,
+        outputMint,
+        amountAtomic: String(floorUsdcAtomic(tradeUsd)),
+        slippageBps,
+      });
+    } catch (err) {
+      jupiterQuoteError = err.message;
+    }
+  }
+  const staleness = await checkObservedMintSlotStaleness(outputMint, audit?.onchain?.slot, env);
+  if (jupiterQuote && isValidContextSlot(staleness.latestSlot)
+    && Math.abs(jupiterQuote.contextSlot - staleness.latestSlot) > MAX_QUOTE_SLOT_SKEW) {
+    jupiterQuote = null;
+    jupiterQuoteError = "Jupiter quote contextSlot is stale relative to observed Solana slot";
+  }
+  if (staleness.stale) {
+    const confirmedDanger = audit?.risk?.verdict === "DANGER";
+    return {
+      ...simulateSwapGuardrail({ audit, tradeUsd, maxAllowedSlippagePct }),
+      ...(jupiterQuoteError ? { jupiterQuoteError } : {}),
+      slotSuperseded: true,
+      latestObservedMintSlot: staleness.latestSlot,
+      failClosed: true,
+      riskVerdict: confirmedDanger ? "DANGER" : "UNKNOWN",
+      recommendedAction: confirmedDanger ? "ABORT" : "REQUIRE_MANUAL_REVIEW",
+      suggestedChunkUsd: 0,
+      suggestedChunks: 0,
+      rationale: staleness.evicted
+        ? `Watermark for mint snapshot at slot ${audit.onchain.slot} was evicted from bounded slot history.`
+        : `Mint snapshot at slot ${audit.onchain.slot} was superseded by newer observed slot ${staleness.latestSlot}.`,
+    };
+  }
+  const guardrail = simulateSwapGuardrail({ audit, tradeUsd, maxAllowedSlippagePct, jupiterQuote });
+  if (jupiterQuoteError) guardrail.jupiterQuoteError = jupiterQuoteError;
+  return guardrail;
+}
+
+export async function executeSwapSimulation(
+  mint, { tradeUsd, maxAllowedSlippagePct = 2.0 }, env = {}, origin = "https://soltail-guardian.local"
+) {
+  const cleanMint = String(mint || "").trim();
+  return await withObservedMintSlotPin(cleanMint, env, async () => {
+    let audit = await executeSwapAudit(cleanMint, env, origin);
+    const guardrail = await executeSwapGuardrail({ audit, tradeUsd, maxAllowedSlippagePct, env });
+    if (guardrail.slotSuperseded === true && audit.risk.verdict !== "DANGER") {
+      audit = await rebuildSupersededMintResult(audit, { stale: true, latestSlot: guardrail.latestObservedMintSlot });
+      guardrail.riskScore = audit.risk.score;
+    }
+    return { audit, guardrail };
+  });
 }
 
 export async function executeWalletExposure(wallet, env = {}) {
@@ -558,7 +754,9 @@ export async function handleMcpJsonRpc(body, env = {}, origin = "https://soltail
       };
     }
     const toolArgs = args ?? {};
-    const tool = MCP_TOOLS.find(({ name }) => name === toolName);
+    const scanToolName = "scan_solana_trending_longtail";
+    const resolvedToolName = toolName === "scan_solana_pools" ? scanToolName : toolName;
+    const tool = MCP_TOOLS.find(({ name }) => name === resolvedToolName);
     if (toolName === "inspect_pool_orderflow_forensics") {
       const allowed = new Set(["mint", "poolAddress"]);
       if (Object.keys(toolArgs).some((key) => !allowed.has(key)) || Object.keys(toolArgs).some((key) => typeof toolArgs[key] !== "string") || (!toolArgs.mint && !toolArgs.poolAddress)) {
@@ -601,7 +799,7 @@ export async function handleMcpJsonRpc(body, env = {}, origin = "https://soltail
     }
     try {
       let data;
-      if (toolName === "scan_solana_trending_longtail") {
+      if (resolvedToolName === scanToolName) {
         const mode = toolArgs.mode ?? "trending";
         const limit = toolArgs.limit ?? 6;
         data = await executeScan(mode, limit, env);
@@ -628,14 +826,15 @@ export async function handleMcpJsonRpc(body, env = {}, origin = "https://soltail
         const maxSlip = parseObservedNumber(toolArgs.maxAllowedSlippagePct ?? 2.0);
         if (tradeUsd === null || tradeUsd <= 0) throw new Error("Invalid tradeUsd: expected positive finite number");
         if (maxSlip === null || maxSlip <= 0 || maxSlip > 50) throw new Error("Invalid maxAllowedSlippagePct: expected number in (0, 50]");
-        const audit = await executeSwapAudit(toolArgs.mint, env, origin);
-        const guardrail = simulateSwapGuardrail({ audit, tradeUsd, maxAllowedSlippagePct: maxSlip });
+        const { audit, guardrail } = await executeSwapSimulation(
+          toolArgs.mint, { tradeUsd, maxAllowedSlippagePct: maxSlip }, env, origin
+        );
         data = {
           mint: toolArgs.mint,
           symbol: audit.token.symbol,
           riskScore: audit.risk.score,
-          riskGrade: audit.risk.grade,
-          riskVerdict: audit.risk.verdict,
+          riskGrade: guardrail.slotSuperseded === true && audit.risk.verdict !== "DANGER" ? "UNVERIFIED" : audit.risk.grade,
+          riskVerdict: guardrail.slotSuperseded === true ? guardrail.riskVerdict : audit.risk.verdict,
           failClosed: guardrail.failClosed,
           guardrail,
           evidenceBundle: audit.evidenceBundle,

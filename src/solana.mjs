@@ -44,11 +44,56 @@ const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvw
 const BASE58_MAP = new Map([...BASE58_ALPHABET].map((ch, idx) => [ch, idx]));
 
 const rpcCooldownUntil = new Map();
+const rpcRetryAfterUntil = new Map();
 const verifiedGenesisByRpc = new Map();
+const latestObservedSlotByMint = new Map();
+const evictedSlotFloorByEndpoint = new Map();
+const activeMintReads = new Map();
+const MAX_OBSERVED_MINTS = 200;
 
 export function clearSolanaRpcState() {
   rpcCooldownUntil.clear();
+  rpcRetryAfterUntil.clear();
   verifiedGenesisByRpc.clear();
+  latestObservedSlotByMint.clear();
+  evictedSlotFloorByEndpoint.clear();
+  activeMintReads.clear();
+}
+
+function endpointKeyFromCacheKey(cacheKey) {
+  return cacheKey.slice(0, cacheKey.indexOf(":"));
+}
+
+function getEndpointSlotFloor(cacheKey) {
+  return evictedSlotFloorByEndpoint.get(endpointKeyFromCacheKey(cacheKey)) ?? 0;
+}
+
+function recordObservedMintSlot(cacheKey, slot) {
+  if (!Number.isSafeInteger(slot) || slot <= 0) return;
+
+  const active = activeMintReads.get(cacheKey);
+  const latestSlot = Math.max(latestObservedSlotByMint.get(cacheKey) ?? 0, active?.slot ?? 0, getEndpointSlotFloor(cacheKey), slot);
+  if (active) active.slot = latestSlot;
+  latestObservedSlotByMint.delete(cacheKey);
+  latestObservedSlotByMint.set(cacheKey, latestSlot);
+  if (latestObservedSlotByMint.size > MAX_OBSERVED_MINTS) {
+    const evictedKey = latestObservedSlotByMint.keys().next().value;
+    const evictedSlot = latestObservedSlotByMint.get(evictedKey) ?? 0;
+    evictedSlotFloorByEndpoint.set(endpointKeyFromCacheKey(evictedKey), Math.max(getEndpointSlotFloor(evictedKey), evictedSlot));
+    latestObservedSlotByMint.delete(evictedKey);
+  }
+}
+
+function verifyOwnerProofSlot(result, holderSnapshotSlot) {
+  const ownerSlot = result?.context?.slot;
+  if (!Number.isSafeInteger(ownerSlot) || ownerSlot < holderSnapshotSlot) {
+    throw new Error(`LP/owner account proof slot ${ownerSlot} is older than holder snapshot slot ${holderSnapshotSlot}`);
+  }
+}
+
+async function rpcEndpointKey(url) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+  return toBase64(new Uint8Array(digest));
 }
 
 export function resolveMainnetRpcUrls(env = {}) {
@@ -202,6 +247,14 @@ function unavailableHolderData(holderCheckError, sampledTokenAccounts = 0) {
     sampledTokenAccounts,
     ownerGroupedTopHolders: [],
     lpVaultProofs: [],
+  };
+}
+
+function zeroSupplyHolderData() {
+  return {
+    ...unavailableHolderData("Mint has zero total supply"),
+    holderCheckStatus: "NO_SUPPLY",
+    uniqueOwnersSampled: 0,
   };
 }
 
@@ -436,23 +489,42 @@ export function buildUnsignedMemoTransaction({ feePayerBase58, recentBlockhashBa
 function assertRpcCooldownElapsed(host, now = Date.now()) {
   const cooldownUntil = rpcCooldownUntil.get(host) ?? 0;
   if (cooldownUntil > now) {
-    const retryAfter = Math.ceil((cooldownUntil - now) / 1000);
+    const retryAfter = Math.ceil(((rpcRetryAfterUntil.get(host) ?? 0) - now) / 1000);
+    if (retryAfter <= 0) {
+      throw new UpstreamError(`Solana RPC gateway cooldown active for ${host}`, {
+        status: 503, code: "UPSTREAM_UNAVAILABLE", provider: "SolanaRPC",
+      });
+    }
     throw new UpstreamError(`Solana RPC cooldown active for ${host} (${retryAfter}s)`, {
       status: 429, retryAfter, code: "UPSTREAM_RATE_LIMITED", provider: "SolanaRPC",
     });
   }
 }
 
-async function fetchSolanaRpc(url, host, method, params) {
+async function fetchSolanaRpc(url, host, method, params, requestBudget) {
   const timeoutMs = method === "getTokenLargestAccounts" ? 20_000 : 10_000;
   assertRpcCooldownElapsed(host);
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    signal: AbortSignal.timeout(timeoutMs),
-    redirect: "manual",
-  });
+  if (requestBudget) {
+    if (requestBudget.remaining <= 0) {
+      throw new UpstreamError("Solana RPC subrequest budget exhausted for batch audit", {
+        status: 503, code: "RPC_SUBREQUEST_BUDGET_EXHAUSTED", provider: "SolanaRPC",
+      });
+    }
+    requestBudget.remaining--;
+  }
+  let res;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual",
+    });
+  } catch (err) {
+    rpcCooldownUntil.set(host, Math.max(rpcCooldownUntil.get(host) ?? 0, Date.now() + 5_000));
+    throw err;
+  }
   if (res.status >= 300 && res.status < 400) {
     throw new UpstreamError("Upstream returned unexpected HTTP redirect", {
       status: 502, code: "UPSTREAM_REDIRECT_BLOCKED",
@@ -462,8 +534,9 @@ async function fetchSolanaRpc(url, host, method, params) {
   if (res.status === 429 || res.status === 503) {
     const retrySec = parseRetryAfterSeconds(res.headers?.get("Retry-After"), respNow) ?? (res.status === 429 ? 10 : 5);
     const until = respNow + retrySec * 1000;
-    const effectiveUntil = Math.max(rpcCooldownUntil.get(host) ?? 0, until);
-    rpcCooldownUntil.set(host, effectiveUntil);
+    const effectiveUntil = Math.max(rpcRetryAfterUntil.get(host) ?? 0, until);
+    rpcRetryAfterUntil.set(host, effectiveUntil);
+    rpcCooldownUntil.set(host, Math.max(rpcCooldownUntil.get(host) ?? 0, effectiveUntil));
     const effectiveRetrySec = Math.max(retrySec, Math.ceil((effectiveUntil - respNow) / 1000));
     throw new UpstreamError(`Solana RPC HTTP ${res.status} (${host}); retry after ${effectiveRetrySec}s`, {
       status: res.status,
@@ -472,6 +545,10 @@ async function fetchSolanaRpc(url, host, method, params) {
       provider: "SolanaRPC",
     });
   }
+  if (res.status >= 500 && res.status <= 599) {
+    const retrySec = parseRetryAfterSeconds(res.headers?.get("Retry-After"), respNow) ?? 5;
+    rpcCooldownUntil.set(host, Math.max(rpcCooldownUntil.get(host) ?? 0, respNow + retrySec * 1000));
+  }
   if (!res.ok) {
     throw new UpstreamError(`Solana RPC HTTP ${res.status} (${host})`, {
       status: 503,
@@ -479,8 +556,18 @@ async function fetchSolanaRpc(url, host, method, params) {
       provider: "SolanaRPC",
     });
   }
-  const payload = await res.json();
+  let payload;
+  try {
+    payload = await res.json();
+  } catch (err) {
+    rpcCooldownUntil.set(host, Math.max(rpcCooldownUntil.get(host) ?? 0, Date.now() + 5_000));
+    throw err;
+  }
   if (payload.error) {
+    if (payload.error.code === -32005) {
+      const retrySec = parseRetryAfterSeconds(res.headers?.get("Retry-After"), respNow) ?? 5;
+      rpcCooldownUntil.set(host, Math.max(rpcCooldownUntil.get(host) ?? 0, respNow + retrySec * 1000));
+    }
     throw new UpstreamError(`Solana RPC ${method}: ${payload.error.message || JSON.stringify(payload.error)}`, {
       status: 502,
       code: "RPC_METHOD_ERROR",
@@ -490,22 +577,25 @@ async function fetchSolanaRpc(url, host, method, params) {
   return payload.result;
 }
 
-export async function solanaRpc(method, params = [], rpcUrls = [SOLANA_MAINNET_RPC, SOLANA_MAINNET_FALLBACK_RPC]) {
+export async function solanaRpc(method, params = [], rpcUrls = [SOLANA_MAINNET_RPC, SOLANA_MAINNET_FALLBACK_RPC], requestBudget) {
   const endpoints = Array.isArray(rpcUrls) ? rpcUrls.filter(Boolean) : [rpcUrls].filter(Boolean);
   let lastErr;
 
   for (const url of endpoints) {
-    let host;
+    let endpoint;
     try {
-      host = new URL(url).hostname;
+      endpoint = new URL(url);
     } catch {
       continue;
     }
-    const now = Date.now();
+    const host = endpoint.hostname;
     try {
+      const endpointKey = url === endpoint.origin || url === `${endpoint.origin}/`
+        ? endpoint.origin : await rpcEndpointKey(url);
+      const now = Date.now();
       assertRpcCooldownElapsed(host, now);
-      if (!(verifiedGenesisByRpc.get(url) > now)) {
-        const genesis = await fetchSolanaRpc(url, host, "getGenesisHash", []);
+      if (!(verifiedGenesisByRpc.get(endpointKey) > now)) {
+        const genesis = await fetchSolanaRpc(url, host, "getGenesisHash", [], requestBudget);
         if (genesis !== SOLANA_MAINNET_GENESIS_HASH) {
           throw new UpstreamError(`Unexpected Solana genesis hash for ${host}; Mainnet required`, {
             status: 503,
@@ -513,15 +603,15 @@ export async function solanaRpc(method, params = [], rpcUrls = [SOLANA_MAINNET_R
             provider: "SolanaRPC",
           });
         }
-        verifiedGenesisByRpc.set(url, Date.now() + 600_000);
+        verifiedGenesisByRpc.set(endpointKey, Date.now() + 600_000);
       }
 
       const result = method === "getGenesisHash"
         ? SOLANA_MAINNET_GENESIS_HASH
-        : await fetchSolanaRpc(url, host, method, params);
+        : await fetchSolanaRpc(url, host, method, params, requestBudget);
       return { result, rpcHost: host, rpcUrl: url };
     } catch (err) {
-      if (err?.code === "UPSTREAM_REDIRECT_BLOCKED") throw err;
+      if (err?.code === "UPSTREAM_REDIRECT_BLOCKED" || err?.code === "RPC_SUBREQUEST_BUDGET_EXHAUSTED") throw err;
       lastErr = err;
     }
   }
@@ -556,24 +646,100 @@ function validateMintAccount(account) {
   return null;
 }
 
+async function mintCacheKey(mintAddress, primaryEndpoint) {
+  return `${await rpcEndpointKey(primaryEndpoint)}:${mintAddress}`;
+}
+
+export async function getLatestObservedMintSlot(mintAddress, env = {}) {
+  const cacheKey = await mintCacheKey(mintAddress, resolveMainnetRpcUrls(env)[0]);
+  return getMintSlotWatermark(cacheKey);
+}
+
+function getMintSlotWatermark(cacheKey) {
+  return Math.max(latestObservedSlotByMint.get(cacheKey) ?? 0, activeMintReads.get(cacheKey)?.slot ?? 0, getEndpointSlotFloor(cacheKey));
+}
+
+async function withMintCacheKeyPin(cacheKey, fn) {
+  const latestSlot = getMintSlotWatermark(cacheKey);
+  const active = activeMintReads.get(cacheKey) ?? { count: 0, slot: latestSlot };
+  active.count++;
+  active.slot = latestSlot;
+  activeMintReads.set(cacheKey, active);
+  try {
+    return await fn(active);
+  } finally {
+    if (--active.count === 0 && activeMintReads.get(cacheKey) === active) activeMintReads.delete(cacheKey);
+  }
+}
+
+export async function withObservedMintSlotPin(mintAddress, env = {}, fn) {
+  if (!isValidSolanaAddress(mintAddress)) return await fn();
+  const cacheKey = await mintCacheKey(mintAddress, resolveMainnetRpcUrls(env)[0]);
+  return await withMintCacheKeyPin(cacheKey, () => fn());
+}
+
+export async function checkObservedMintSlotStaleness(mintAddress, snapshotSlot, env = {}) {
+  if (!isValidSolanaAddress(mintAddress)) {
+    return { stale: false, latestSlot: null, evicted: false };
+  }
+  const cacheKey = await mintCacheKey(mintAddress, resolveMainnetRpcUrls(env)[0]);
+  return checkMintCacheKeyStaleness(cacheKey, snapshotSlot);
+}
+
+export async function createObservedMintSlotChecker(env = {}) {
+  const endpointKey = await rpcEndpointKey(resolveMainnetRpcUrls(env)[0]);
+  return (mintAddress, snapshotSlot) => isValidSolanaAddress(mintAddress)
+    ? checkMintCacheKeyStaleness(`${endpointKey}:${mintAddress}`, snapshotSlot)
+    : { stale: false, latestSlot: null, evicted: false };
+}
+
+function checkMintCacheKeyStaleness(cacheKey, snapshotSlot) {
+  const active = activeMintReads.get(cacheKey);
+  const known = latestObservedSlotByMint.get(cacheKey);
+  const endpointFloor = getEndpointSlotFloor(cacheKey);
+  const latestSlot = Math.max(active?.slot ?? 0, known ?? 0, endpointFloor);
+  if (Number.isSafeInteger(snapshotSlot) && snapshotSlot > 0 && latestSlot > snapshotSlot) {
+    return { stale: true, latestSlot, evicted: known === undefined && endpointFloor > snapshotSlot };
+  }
+  return { stale: false, latestSlot: latestSlot || null, evicted: false };
+}
+
+function isMintPaused({ owner, data: { parsed: { info } } }) {
+  return owner === SPL_TOKEN_2022_PROGRAM && Array.isArray(info.extensions) && info.extensions.some(
+    (e) => typeof e?.extension === "string" && ["pausableConfig", "pausable"].includes(e.extension.trim()) && e.state?.paused === true
+  );
+}
+
 /**
  * Inspect an SPL Mint account live on Solana Mainnet RPC with strict fail-closed holder verification,
  * owner-level BigInt aggregation, and cryptographic on-chain DEX LP vault program verification.
  */
-export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnHolderError = false } = {}) {
+export async function inspectSolanaMintOnChain(
+  mintAddress, env = {}, { throwOnHolderError = false, rpcRequestBudget } = {}
+) {
   if (!isValidSolanaAddress(mintAddress)) {
     throw new UpstreamError(`Invalid Solana mint address: ${mintAddress}`, { status: 400, code: "INVALID_ADDRESS" });
   }
   const endpoints = resolveMainnetRpcUrls(env);
+  const cacheKey = await mintCacheKey(mintAddress, endpoints[0]);
 
+  // Preserve the slot watermark for overlapping reads even if the bounded history evicts this mint.
+  return await withMintCacheKeyPin(cacheKey,
+    (active) => readMintSnapshot(mintAddress, endpoints, cacheKey, active, { throwOnHolderError, rpcRequestBudget }));
+}
+
+async function readMintSnapshot(
+  mintAddress, endpoints, cacheKey, active, { throwOnHolderError, rpcRequestBudget }
+) {
   const { result: acctRes } = await solanaRpc(
     "getAccountInfo",
     [mintAddress, { encoding: "jsonParsed" }],
-    endpoints
+    endpoints, rpcRequestBudget
   );
 
   let mintAccount = acctRes?.value;
   let slot = acctRes?.context?.slot ?? null;
+  recordObservedMintSlot(cacheKey, slot);
   const invalidMint = (error) => ({
     ...unavailableHolderData(error),
     found: false,
@@ -589,22 +755,11 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
   const mintError = validateMintAccount(mintAccount);
   if (mintError) return invalidMint(mintError);
 
+  let liveMintPaused = isMintPaused(mintAccount);
   let holderData;
+  let holderReadError;
   if (BigInt(mintAccount.data.parsed.info.supply) === 0n) {
-    holderData = {
-      holderCheckStatus: "NO_SUPPLY",
-      holderCheckError: "Mint has zero total supply",
-      rawTop10AccountsPct: null,
-      ownerGroupedTop10Pct: null,
-      nonLpTop10OwnersPct: null,
-      nonLpTop1OwnerPct: null,
-      lpVaultSupplyPct: null,
-      multiAccountOwnersCount: 0,
-      sampledTokenAccounts: 0,
-      uniqueOwnersSampled: 0,
-      ownerGroupedTopHolders: [],
-      lpVaultProofs: [],
-    };
+    holderData = zeroSupplyHolderData();
   } else {
     try {
       const initialSupply = BigInt(mintAccount.data.parsed.info.supply);
@@ -613,20 +768,40 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
       let topAccounts;
       let tokenAccountInfos;
       let snapshotMint;
+      let snapshotZeroSupply = false;
       let validationError = null;
       for (let attempt = 0; attempt < 2; attempt++) {
-        ({ result: largestRes } = await solanaRpc("getTokenLargestAccounts", [mintAddress], endpoints));
+        ({ result: largestRes } = await solanaRpc("getTokenLargestAccounts", [mintAddress], endpoints, rpcRequestBudget));
+        const ls = largestRes?.context?.slot;
+        recordObservedMintSlot(cacheKey, ls);
         topAccounts = Array.isArray(largestRes?.value) ? largestRes.value.slice(0, 20) : [];
         if (topAccounts.length === 0) break;
-        ({ result: tokenAcctsRes } = await solanaRpc("getMultipleAccounts", [[mintAddress, ...topAccounts.map((a) => a.address)], { encoding: "jsonParsed" }], endpoints));
+        ({ result: tokenAcctsRes } = await solanaRpc("getMultipleAccounts", [[mintAddress, ...topAccounts.map((a) => a.address)], { encoding: "jsonParsed" }], endpoints, rpcRequestBudget));
+        const hs = tokenAcctsRes?.context?.slot;
+        recordObservedMintSlot(cacheKey, hs);
         [snapshotMint, ...tokenAccountInfos] = Array.isArray(tokenAcctsRes?.value) ? tokenAcctsRes.value : [];
         const snapError = validateMintAccount(snapshotMint);
         if (snapError) throw new UpstreamError(`Invalid mint in Solana holder snapshot: ${snapError}`, { status: 503, code: "RPC_MALFORMED", provider: "SolanaRPC" });
-        const ls = largestRes?.context?.slot;
-        const hs = tokenAcctsRes?.context?.slot;
+        const snapshotSupply = BigInt(snapshotMint.data.parsed.info.supply);
+        const snapshotPaused = isMintPaused(snapshotMint);
+        const adoptPausedSnapshot = !liveMintPaused && snapshotPaused && Number.isSafeInteger(hs) && hs > 0 && hs >= slot;
+        if (Number.isSafeInteger(hs) && hs > 0 && hs >= slot && snapshotSupply === 0n) {
+          mintAccount = snapshotMint;
+          slot = hs;
+          snapshotZeroSupply = true;
+          validationError = null;
+          break;
+        }
+        if (adoptPausedSnapshot) {
+          mintAccount = snapshotMint;
+          slot = hs;
+          liveMintPaused = true;
+        }
         const slotValid = Number.isSafeInteger(ls) && ls > 0 && Number.isSafeInteger(hs) && hs > 0 && hs >= ls && hs - ls <= 50;
         validationError = !slotValid ? `Invalid holder snapshot slots: largest=${ls}, snapshot=${hs}` :
-          BigInt(snapshotMint.data.parsed.info.supply) !== initialSupply ? `Mint supply drift between initial lookup and holder snapshot at slots ${ls}->${hs}` : null;
+          hs < slot ? `Holder snapshot slot ${hs} is older than live mint slot ${slot}` :
+          snapshotSupply !== initialSupply ? `Mint supply drift between initial lookup and holder snapshot at slots ${ls}->${hs}` :
+          liveMintPaused && !snapshotPaused ? `Mint pause state drift between live lookup and holder snapshot at slots ${slot}->${hs}` : null;
         if (!validationError) {
         validationError = topAccounts.some((a, i) => typeof a?.amount !== "string" || !/^\d+$/.test(a.amount) ||
             (i > 0 && BigInt(topAccounts[i - 1].amount) < BigInt(a.amount)) ||
@@ -634,10 +809,10 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
             BigInt(a.amount) !== BigInt(tokenAccountInfos[i].data.parsed.info.tokenAmount.amount))
             ? `Largest-account balance/ranking drift at slots ${ls}->${hs}` : null;
         }
-        if (!validationError || attempt === 1 || !slotValid || hs <= ls) break;
+        if (!validationError || adoptPausedSnapshot || attempt === 1 || !slotValid || hs <= ls) break;
       }
-      if (validationError) {
-        holderData = unavailableHolderData(validationError, topAccounts?.length ?? 0);
+      if (snapshotZeroSupply || validationError) {
+        holderData = snapshotZeroSupply ? zeroSupplyHolderData() : unavailableHolderData(validationError, topAccounts?.length ?? 0);
         holderData.largestAccountsSlot = largestRes?.context?.slot ?? null;
         holderData.holderSnapshotSlot = tokenAcctsRes?.context?.slot ?? null;
         holderData.holderSlotDelta = Number.isSafeInteger(holderData.largestAccountsSlot) && Number.isSafeInteger(holderData.holderSnapshotSlot)
@@ -666,9 +841,10 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
           ? await solanaRpc(
               "getMultipleAccounts",
               [uniqueOwners, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }],
-              endpoints
+              endpoints, rpcRequestBudget
             )
           : { result: { value: [] } };
+        if (uniqueOwners.length > 0) verifyOwnerProofSlot(ownerAcctsRes, slot, cacheKey);
         const ownerInfos = Array.isArray(ownerAcctsRes?.value) ? ownerAcctsRes.value : [];
         if (ownerInfos.length !== uniqueOwners.length) {
           throw new Error("Owner program lookup count mismatch");
@@ -685,8 +861,9 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
           const { result } = await solanaRpc(
             "getMultipleAccounts",
             [candidateOwners, { encoding: "base64" }],
-            endpoints
+            endpoints, rpcRequestBudget
           );
+          verifyOwnerProofSlot(result, slot, cacheKey);
           if (!Array.isArray(result?.value) || result.value.length !== candidateOwners.length) {
             throw new Error("DEX pool account lookup count mismatch");
           }
@@ -709,6 +886,7 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
       }
     } catch (err) {
       if (throwOnHolderError) throw err;
+      holderReadError = err;
       holderData = {
         holderCheckStatus: "UNAVAILABLE",
         holderCheckError: String(err?.message || err),
@@ -724,6 +902,20 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
         lpVaultProofs: [],
       };
     }
+  }
+
+  const latestSlot = Math.max(latestObservedSlotByMint.get(cacheKey) ?? 0, active.slot, getEndpointSlotFloor(cacheKey));
+  if (slot < latestSlot && holderData.holderCheckStatus !== "UNAVAILABLE" && holderData.holderCheckStatus !== "NO_SUPPLY") {
+    const { largestAccountsSlot, holderSnapshotSlot, holderSlotDelta, sampledTokenAccounts, nonLpTop10OwnersPct } = holderData;
+    holderData = {
+      ...unavailableHolderData(`Mint snapshot slot ${slot} is older than observed slot ${latestSlot}`, sampledTokenAccounts),
+      largestAccountsSlot,
+      holderSnapshotSlot,
+      holderSlotDelta,
+      ...(holderData.holderCheckStatus === "VERIFIED" && !holderData.holderSampleTruncated && nonLpTop10OwnersPct >= 45
+        ? { staleWhaleTop10Pct: nonLpTop10OwnersPct }
+        : {}),
+    };
   }
 
   const { owner: ownerProgram, data: { parsed: { info } } } = mintAccount;
@@ -756,9 +948,7 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
   const defaultAccountStateFrozen = rawExtensions.some(
     (e) => typeof e?.extension === "string" && e.extension.trim() === "defaultAccountState" && String(e?.state?.accountState || "").trim().toLowerCase() === "frozen"
   );
-  const mintPaused = isToken2022 && rawExtensions.some(
-    (e) => typeof e?.extension === "string" && ["pausableConfig", "pausable"].includes(e.extension.trim()) && e.state?.paused === true
-  );
+  const mintPaused = isMintPaused(mintAccount);
   const nonTransferable = isToken2022 && extensions.includes("nonTransferable");
   const largestHolders = holderData.ownerGroupedTopHolders.slice(0, 5).map((h) => ({
     address: h.owner,
@@ -770,7 +960,7 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
     pctOfSupply: h.pctOfSupply,
   }));
 
-  return {
+  const snapshot = {
     found: true,
     isMintAccount: true,
     mint: mintAddress,
@@ -800,6 +990,10 @@ export async function inspectSolanaMintOnChain(mintAddress, env = {}, { throwOnH
     top10HoldersPct: holderData.nonLpTop10OwnersPct,
     largestHolders,
   };
+  if (holderReadError) {
+    Object.defineProperty(snapshot, "holderReadError", { value: holderReadError });
+  }
+  return snapshot;
 }
 
 /**
@@ -882,8 +1076,9 @@ export async function inspectSolanaWalletHoldings(walletAddress, env = {}) {
 /**
  * Fetch latest Solana Mainnet finalized blockhash, verify Mainnet genesis hash,
  * build unsigned SPL Memo v2 transaction, and optionally simulate strictly on Solana Mainnet.
+ * prepareMemoText can refresh the memo against request state after fetching the blockhash.
  */
-export async function buildVerifiedMainnetAttestationTx({ feePayerBase58, memoText, simulate = false, env = {} }) {
+export async function buildVerifiedMainnetAttestationTx({ feePayerBase58, memoText, prepareMemoText, simulate = false, env = {} }) {
   if (!isValidSolanaAddress(feePayerBase58)) {
     throw new UpstreamError(`Invalid Solana signer address: ${feePayerBase58}`, { status: 400, code: "INVALID_ADDRESS" });
   }
@@ -899,7 +1094,7 @@ export async function buildVerifiedMainnetAttestationTx({ feePayerBase58, memoTe
   const tx = buildUnsignedMemoTransaction({
     feePayerBase58,
     recentBlockhashBase58: recentBlockhash,
-    memoText,
+    memoText: prepareMemoText ? await prepareMemoText() : memoText,
   });
 
   let simulation = null;

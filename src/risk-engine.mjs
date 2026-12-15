@@ -5,6 +5,7 @@
  */
 
 import { UpstreamError, finiteNonNegative, parseObservedNumber } from "./coingecko.mjs";
+import { hasValidJupiterRoutePlan, hasValidOtherAmountThreshold, isValidContextSlot, MAX_QUOTE_SLOT_SKEW, parseJupiterPriceImpact, USDC_MINT } from "./jupiter.mjs";
 
 export const OWNERSHIP_DISCLOSURE =
   "All safety scores, grades, verdicts, swap guardrails, and autonomous triage decisions are computed independently by SolTail Guardian, not CoinGecko fields.";
@@ -252,6 +253,16 @@ export function scoreTokenRisk({
         detail: `Fail-closed: ${reason}`,
       });
     }
+    const staleObservedPct = onchain.staleWhaleTop10Pct ?? onchain.staleExtremeWhaleTop10Pct;
+    if (!holderVerified && !holderSampleTruncated && Number.isFinite(staleObservedPct) && staleObservedPct >= 45) {
+      const extreme = staleObservedPct >= 70;
+      rawScore -= extreme ? 22 : 10;
+      findings.push({
+        severity: extreme ? "HIGH" : "MEDIUM",
+        code: extreme ? "EXTREME_WHALE_CONCENTRATION" : "MODERATE_WHALE_CONCENTRATION",
+        detail: `Top 10 non-LP owners held ${staleObservedPct}% of total supply at superseded holder snapshot slot ${onchain.holderSnapshotSlot}.`,
+      });
+    }
   } else {
     const reason = onchain?.error || "On-chain SPL mint inspection unavailable from Solana RPC.";
     unverifiedReasons.push(`On-chain mint unverified: ${reason}`);
@@ -399,10 +410,10 @@ export function scoreTokenRisk({
   }
 
   // Conservative 1% max-slippage sizing rule on constant-product AMM: trade <= 0.5% of total pool USD reserve
-  // Fail-closed: zero safe sizing on DANGER or UNKNOWN (null when liquidity itself is unverified).
-  const maxSafeTradeUsd = token2022ExtensionsUnverified ? 0 : !liquidityVerified
+  // Zero safe sizing for unsafe, unverified, or default-frozen mints with a verified CPMM reserve.
+  const maxSafeTradeUsd = !isConstantProductPool(pool) || !liquidityVerified
     ? null
-    : (verdict === "DANGER" || verdict === "UNKNOWN" || failClosed)
+    : (verdict === "DANGER" || verdict === "UNKNOWN" || failClosed || onchain?.defaultAccountStateFrozen === true)
       ? 0
       : Number(Math.max(0, reserveUsd * 0.005).toFixed(2));
 
@@ -425,7 +436,8 @@ const CONSTANT_PRODUCT_DEXES = new Set(["raydium-amm", "raydium-amm-v4", "raydiu
 const CONSTANT_PRODUCT_TYPES = new Set(["constant-product", "constantproduct", "cpmm", "amm-v4"]);
 const CONCENTRATED_POOL = /\b(?:clmm|dlmm|whirlpools?|concentrated[\s-]*liquidity)\b/;
 
-function isConstantProductPool(pool) {
+export function isConstantProductPool(pool) {
+  if (!pool) return false;
   const dex = String(pool.dexId ?? pool.dex ?? "").trim().toLowerCase().replace(/_/g, "-");
   const name = String(pool.name ?? "").toLowerCase().replace(/_/g, "-");
   const type = String(pool.poolType ?? "").trim().toLowerCase().replace(/[\s_]+/g, "-");
@@ -435,14 +447,34 @@ function isConstantProductPool(pool) {
   return type ? CONSTANT_PRODUCT_TYPES.has(type) : CONSTANT_PRODUCT_DEXES.has(dex);
 }
 
+const DEFAULT_FROZEN_RATIONALE = "Fail-closed REQUIRE_MANUAL_REVIEW: Token-2022 DefaultAccountState is frozen — new destination token accounts cannot receive swaps until thawed by the issuer.";
+const ATOMIC_USDC_USD = 0.000001;
+const SUB_ATOMIC_TRADE_RATIONALE = "Trade size must be at least 1 atomic USDC ($0.000001).";
+const SUB_ATOMIC_SPLIT_RATIONALE = "Trade size cannot be split into executable >= 1 atomic USDC ($0.000001) slices to satisfy the slippage limit.";
+
+export function floorUsdcAtomic(trade) {
+  const atomic = Math.floor(trade * 1_000_000 + 1e-12);
+  return atomic / 1_000_000 > trade ? atomic - 1 : atomic;
+}
+
+function roundChunkUsd(trade, chunks) {
+  if (chunks === 0) return 0;
+  if (chunks === 1) return trade;
+  const raw = trade / chunks;
+  const scale = raw >= 0.01 ? 100 : 1_000_000;
+  const floored = Math.floor(raw * scale + 1e-12) / scale;
+  return Math.min(floored, raw);
+}
+
 /**
- * Deterministic constant-product AMM slippage & execution guardrail simulator.
+ * Execution guardrail using constant-product math or a validated Jupiter route quote.
  * Fail-closed on DANGER, UNKNOWN / unverified risk, or missing/zero reserve.
  */
 export function simulateSwapGuardrail({
   tradeUsd,
   audit,
   maxAllowedSlippagePct = 2.0,
+  jupiterQuote = null,
 } = {}) {
   const trade = parseObservedNumber(tradeUsd);
   const maxSlip = parseObservedNumber(maxAllowedSlippagePct);
@@ -452,6 +484,8 @@ export function simulateSwapGuardrail({
   const { score: riskScore = null, verdict = null, failClosed = false, findings } = audit?.risk ?? {};
   const blockedMint = audit?.onchain?.mintPaused === true || audit?.onchain?.nonTransferable === true
     || findings?.some(({ code }) => code === "TOKEN_2022_PAUSED" || code === "TOKEN_2022_NON_TRANSFERABLE");
+  const defaultFrozen = audit?.onchain?.defaultAccountStateFrozen === true
+    || findings?.some(({ code }) => code === "TOKEN2022_DEFAULT_FROZEN");
   const riskVerdict = blockedMint ? "DANGER" : verdict;
   const chart = audit?.holdersChart7d;
   const holderChartUnavailable = (audit?.holderChartStatus ?? chart?.holderChartStatus ?? chart?.status) === "UNAVAILABLE";
@@ -464,11 +498,106 @@ export function simulateSwapGuardrail({
     return { recommendedAction: "INVALID", error: "maxAllowedSlippagePct must be between 0 and 50" };
   }
 
+  const tradeAtomic = floorUsdcAtomic(trade);
+  const expectedInAmount = String(tradeAtomic);
+  const maxSlipBps = Math.floor(maxSlip * 100);
+  const fractionalImpact = parseJupiterPriceImpact(jupiterQuote?.priceImpactPct);
+  const impactPct = fractionalImpact === null ? NaN : fractionalImpact * 100;
+  const quotedSlippageBps = jupiterQuote?.slippageBps;
+  const auditSlot = audit?.onchain?.slot;
+  const routePlan = Array.isArray(jupiterQuote?.routePlan) ? jupiterQuote.routePlan : [];
+  const quoteRouteLabels = Array.isArray(jupiterQuote?.routeLabels)
+    ? jupiterQuote.routeLabels.filter((label) => typeof label === "string" && label.trim()) : [];
+  const constantProduct = isConstantProductPool(pool);
+  if (primaryPoolAddress && !constantProduct && trade >= ATOMIC_USDC_USD && maxSlipBps >= 1
+    && jupiterQuote?.inputMint === USDC_MINT && audit?.token?.mint && jupiterQuote.outputMint === audit.token.mint
+    && jupiterQuote.inAmount === expectedInAmount
+    && hasValidJupiterRoutePlan(jupiterQuote.routePlan, USDC_MINT, audit.token.mint, expectedInAmount, jupiterQuote.outAmount)
+    && hasValidOtherAmountThreshold(jupiterQuote.outAmount, quotedSlippageBps, jupiterQuote.otherAmountThreshold)
+    && isValidContextSlot(jupiterQuote.contextSlot)
+    && isValidContextSlot(auditSlot)
+    && Math.abs(jupiterQuote.contextSlot - auditSlot) <= MAX_QUOTE_SLOT_SKEW
+    && (jupiterQuote.swapMode === undefined || jupiterQuote.swapMode === "ExactIn")
+    && typeof jupiterQuote.priceImpactPct === "string"
+    && Number.isFinite(impactPct) && impactPct >= 0
+    && quotedSlippageBps <= maxSlipBps
+    && BigInt(jupiterQuote.otherAmountThreshold) * 10_000n >= BigInt(jupiterQuote.outAmount) * BigInt(10_000 - maxSlipBps)) {
+    const priceImpactPct = Number(impactPct.toFixed(4));
+    const routeLabels = [...new Set([...quoteRouteLabels, ...routePlan.map((hop) => hop?.swapInfo?.label)]
+      .filter((label) => typeof label === "string" && label.trim()))];
+    const quotedSlippageTolerancePct = Number((quotedSlippageBps / 100).toFixed(4));
+    const quoteRationale = `Jupiter route price impact ${priceImpactPct}%. Jupiter quote max slippage tolerance ${quotedSlippageBps} bps.`;
+    let recommendedAction = "EXECUTE";
+    let suggestedChunks = 1;
+    let closed = false;
+    let rationale = `The price impact is within the ${maxSlip}% limit.`;
+    if (riskVerdict === "DANGER") {
+      recommendedAction = "ABORT";
+      suggestedChunks = 0;
+      closed = true;
+      rationale = "Fail-closed ABORT: the token risk verdict is DANGER.";
+    } else if (defaultFrozen || !["SAFE", "CAUTION"].includes(riskVerdict) || failClosed === true || !Number.isFinite(riskScore)
+      || holderChartUnavailable || reserve === null) {
+      recommendedAction = "REQUIRE_MANUAL_REVIEW";
+      suggestedChunks = 0;
+      closed = true;
+      rationale = defaultFrozen ? DEFAULT_FROZEN_RATIONALE
+        : holderChartError || "Fail-closed REQUIRE_MANUAL_REVIEW: required token safety evidence could not be verified.";
+    } else if (impactPct > maxSlip) {
+      if (impactPct >= 15) {
+        recommendedAction = "ABORT";
+        suggestedChunks = 0;
+        rationale = "The price impact exceeds the limit and reaches the 15% abort threshold.";
+      } else {
+        suggestedChunks = Math.max(2, Math.min(20, Math.ceil(impactPct / maxSlip)));
+        if (roundChunkUsd(trade, suggestedChunks) < ATOMIC_USDC_USD) {
+          recommendedAction = "REQUIRE_MANUAL_REVIEW";
+          suggestedChunks = 0;
+          closed = true;
+          rationale = SUB_ATOMIC_SPLIT_RATIONALE;
+        } else {
+          recommendedAction = "SPLIT_ORDERS";
+          rationale = `The price impact exceeds the ${maxSlip}% limit. Requote each slice before execution.`;
+        }
+      }
+    }
+    return {
+      tradeUsd: trade,
+      reserveUsd: reserve === null ? null : Number(reserve.toFixed(2)),
+      primaryPoolAddress,
+      slippageModel: "JUPITER_EXECUTABLE_QUOTE",
+      jupiterQuote: {
+        inputMint: jupiterQuote.inputMint,
+        outputMint: jupiterQuote.outputMint,
+        inAmount: jupiterQuote.inAmount,
+        outAmount: jupiterQuote.outAmount,
+        priceImpactBps: Number((impactPct * 100).toFixed(2)),
+        routeLabels,
+        contextSlot: jupiterQuote.contextSlot,
+      },
+      estimatedPriceImpactPct: priceImpactPct,
+      quotedSlippageTolerancePct,
+      quotedSlippageBps,
+      priceImpactPct,
+      estimatedSlippagePct: priceImpactPct,
+      maxAllowedSlippagePct: maxSlip,
+      riskScore,
+      riskVerdict,
+      failClosed: closed,
+      recommendedAction,
+      suggestedChunkUsd: suggestedChunks === 1 ? tradeAtomic / 1_000_000 : roundChunkUsd(trade, suggestedChunks),
+      suggestedChunks,
+      rationale: `${quoteRationale} ${rationale}`,
+      ownershipDisclosure: OWNERSHIP_DISCLOSURE,
+    };
+  }
+
   if (!primaryPoolAddress || reserve === null) {
     return {
       tradeUsd: trade,
       reserveUsd: null,
       primaryPoolAddress: null,
+      ...(primaryPoolAddress && !constantProduct ? { slippageModel: "CONCENTRATED_LIQUIDITY_UNVERIFIED" } : {}),
       estimatedPriceImpactPct: null,
       priceImpactPct: null,
       estimatedSlippagePct: null,
@@ -479,12 +608,13 @@ export function simulateSwapGuardrail({
       recommendedAction: riskVerdict === "DANGER" ? "ABORT" : "REQUIRE_MANUAL_REVIEW",
       suggestedChunkUsd: 0,
       suggestedChunks: 0,
-      rationale: "Fail-closed: a primary pool address and liquidity reserve must be verified.",
+      rationale: defaultFrozen && riskVerdict !== "DANGER" ? DEFAULT_FROZEN_RATIONALE
+        : "Fail-closed: a primary pool address and liquidity reserve must be verified.",
       ownershipDisclosure: OWNERSHIP_DISCLOSURE,
     };
   }
 
-  if (!isConstantProductPool(pool)) {
+  if (!constantProduct) {
     const rationale = "Fail-closed: the pool model is not verified as constant-product. Aggregate CLMM/DLMM TVL cannot bound slippage at the current tick or bin, where active liquidity could be zero.";
     return {
       tradeUsd: trade,
@@ -501,7 +631,9 @@ export function simulateSwapGuardrail({
       recommendedAction: riskVerdict === "DANGER" ? "ABORT" : "REQUIRE_MANUAL_REVIEW",
       suggestedChunkUsd: 0,
       suggestedChunks: 0,
-      rationale: holderChartUnavailable && holderChartError ? `${rationale} ${holderChartError}` : rationale,
+      rationale: defaultFrozen && riskVerdict !== "DANGER" ? DEFAULT_FROZEN_RATIONALE
+        : riskVerdict !== "DANGER" && trade < ATOMIC_USDC_USD ? SUB_ATOMIC_TRADE_RATIONALE
+          : holderChartUnavailable && holderChartError ? `${rationale} ${holderChartError}` : rationale,
       ownershipDisclosure: OWNERSHIP_DISCLOSURE,
     };
   }
@@ -526,8 +658,15 @@ export function simulateSwapGuardrail({
   const oneSideUsd = reserve / 2;
   const rawPriceImpactPct = (trade / (oneSideUsd + trade)) * 100;
   const priceImpactPct = Number(rawPriceImpactPct.toFixed(2));
-  const safePerChunkUsd = Number((oneSideUsd * (maxSlip / 100)).toFixed(2));
-  const suggestedChunks = safePerChunkUsd > 0 ? Math.max(1, Math.ceil(trade / safePerChunkUsd)) : 0;
+  const rawSafePerChunkUsd = oneSideUsd * (maxSlip / 100);
+  const safePerChunkUsd = rawSafePerChunkUsd >= 0.01 ? Number(rawSafePerChunkUsd.toFixed(2)) : rawSafePerChunkUsd;
+  let suggestedChunks = safePerChunkUsd > 0 ? Math.max(1, Math.ceil(trade / safePerChunkUsd)) : 0;
+  if (suggestedChunks > 0 && rawPriceImpactPct > maxSlip) {
+    const chunkUsd = roundChunkUsd(trade, suggestedChunks);
+    if ((chunkUsd / (oneSideUsd + chunkUsd)) * 100 > maxSlip) {
+      suggestedChunks = Math.max(suggestedChunks, Math.ceil(trade / rawSafePerChunkUsd));
+    }
+  }
 
   const riskScoreInvalid = riskScore != null && !Number.isFinite(riskScore);
   if (riskVerdict === "DANGER" || (!holderChartUnavailable && Number.isFinite(riskScore) && riskScore < 45)) {
@@ -550,34 +689,43 @@ export function simulateSwapGuardrail({
   }
 
   const riskMissing = riskScore == null && riskVerdict == null;
-  if (riskMissing || riskScoreInvalid || riskVerdict === "UNKNOWN" || failClosed === true || holderChartUnavailable) {
+  if (defaultFrozen || riskMissing || riskScoreInvalid || riskVerdict === "UNKNOWN" || failClosed === true || holderChartUnavailable) {
     return {
       tradeUsd: trade,
       reserveUsd: Number(reserve.toFixed(2)),
       estimatedPriceImpactPct: priceImpactPct,
       maxAllowedSlippagePct: maxSlip,
       riskScore,
-      riskVerdict: "UNKNOWN",
+      riskVerdict: defaultFrozen ? riskVerdict ?? "UNKNOWN" : "UNKNOWN",
       failClosed: true,
       recommendedAction: "REQUIRE_MANUAL_REVIEW",
       suggestedChunkUsd: 0,
       suggestedChunks: 0,
-      rationale: riskMissing || riskScoreInvalid
-        ? "Fail-closed REQUIRE_MANUAL_REVIEW: a risk score or verdict is required, and any supplied risk score must be finite."
-        : holderChartError || "Fail-closed REQUIRE_MANUAL_REVIEW: required token safety evidence could not be verified.",
+      rationale: defaultFrozen ? DEFAULT_FROZEN_RATIONALE
+        : riskMissing || riskScoreInvalid
+          ? "Fail-closed REQUIRE_MANUAL_REVIEW: a risk score or verdict is required, and any supplied risk score must be finite."
+          : holderChartError || "Fail-closed REQUIRE_MANUAL_REVIEW: required token safety evidence could not be verified.",
       ownershipDisclosure: OWNERSHIP_DISCLOSURE,
     };
   }
 
   let recommendedAction = "EXECUTE";
+  let suggestedChunkUsd = roundChunkUsd(trade, suggestedChunks);
   let rationale = `Estimated AMM price impact (${priceImpactPct}%) is within your ${maxSlip}% guardrail and verified token risk score (${riskScore}/100) is acceptable.`;
 
   if (rawPriceImpactPct > maxSlip * 4 || reserve < 10_000) {
     recommendedAction = "ABORT";
+    suggestedChunks = 0;
+    suggestedChunkUsd = 0;
     rationale = `Severe slippage (${priceImpactPct}%) against $${Math.round(reserve).toLocaleString("en-US")} pool depth exceeds safe execution bounds.`;
+  } else if (suggestedChunkUsd < ATOMIC_USDC_USD) {
+    recommendedAction = "REQUIRE_MANUAL_REVIEW";
+    suggestedChunks = 0;
+    suggestedChunkUsd = 0;
+    rationale = rawPriceImpactPct > maxSlip ? SUB_ATOMIC_SPLIT_RATIONALE : SUB_ATOMIC_TRADE_RATIONALE;
   } else if (rawPriceImpactPct > maxSlip) {
     recommendedAction = "SPLIT_ORDERS";
-    rationale = `Single-shot impact exceeds the ${maxSlip}% limit. Split into ${suggestedChunks} TWAP slices of ~$${(trade / suggestedChunks).toFixed(2)} USD.`;
+    rationale = `Single-shot impact exceeds the ${maxSlip}% limit. Split into ${suggestedChunks} TWAP slices of ~$${suggestedChunkUsd} USD.`;
   }
 
   return {
@@ -587,10 +735,10 @@ export function simulateSwapGuardrail({
     maxAllowedSlippagePct: maxSlip,
     riskScore,
     riskVerdict: riskVerdict || (riskScore >= 75 ? "SAFE" : "CAUTION"),
-    failClosed: false,
+    failClosed: recommendedAction === "REQUIRE_MANUAL_REVIEW",
     recommendedAction,
-    suggestedChunkUsd: recommendedAction === "ABORT" ? 0 : (suggestedChunks > 0 ? Number((trade / suggestedChunks).toFixed(2)) : 0),
-    suggestedChunks: recommendedAction === "ABORT" ? 0 : suggestedChunks,
+    suggestedChunkUsd,
+    suggestedChunks,
     rationale,
     ownershipDisclosure: OWNERSHIP_DISCLOSURE,
   };
@@ -598,7 +746,7 @@ export function simulateSwapGuardrail({
 
 /**
  * Autonomous Agent Policy Triage: evaluates audited pools against strict fail-closed constraints
- * and deterministically categorizes each token into PASS, WATCH, or REJECT with full evidence refs.
+ * and deterministically categorizes each token into PASS, WATCH, REVIEW, or REJECT with full evidence refs.
  */
 export function validateTriagePolicy({
   minScore = 70,
@@ -636,6 +784,8 @@ export function runAutonomousPolicyTriage(auditedEntries, policy = {}) {
     const reasons = [];
     const r = entry.risk ?? {};
     const oc = entry.onchain;
+    const defaultFrozen = oc?.defaultAccountStateFrozen === true
+      || r.findings?.some(({ code }) => code === "TOKEN2022_DEFAULT_FROZEN");
     const liq = finiteNonNegative(entry.pool?.reserveUsd);
     const effectiveTop10 = finiteNonNegative(oc?.nonLpTop10OwnersPct) ?? finiteNonNegative(oc?.top10HoldersPct);
 
@@ -676,6 +826,10 @@ export function runAutonomousPolicyTriage(auditedEntries, policy = {}) {
       }
     }
 
+    if (defaultFrozen) {
+      reasons.push("Token-2022 DefaultAccountState is frozen — new destination accounts require issuer thaw");
+    }
+
     if (liq === null) {
       reasons.push("Fail-closed: CoinGecko liquidity reserve unverified");
     } else if (liq < rules.minLiquidityUsd) {
@@ -691,6 +845,8 @@ export function runAutonomousPolicyTriage(auditedEntries, policy = {}) {
     let decision = "PASS";
     if (hardReject) {
       decision = "REJECT";
+    } else if (defaultFrozen) {
+      decision = "REVIEW";
     } else if (isUnverified || reasons.length > 0) {
       decision = "WATCH";
     }
@@ -720,7 +876,8 @@ export function runAutonomousPolicyTriage(auditedEntries, policy = {}) {
   const summary = {
     evaluated: decisions.length,
     passed: decisions.filter((d) => d.decision === "PASS").length,
-    watch: decisions.filter((d) => d.decision === "WATCH").length,
+    // Keep manual reviews in the existing watch total used by the dashboard.
+    watch: decisions.filter((d) => d.decision === "WATCH" || d.decision === "REVIEW").length,
     rejected: decisions.filter((d) => d.decision === "REJECT").length,
     unverifiedFailClosed: decisions.filter((d) => d.failClosed).length,
   };
